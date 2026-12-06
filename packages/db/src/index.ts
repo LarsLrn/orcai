@@ -32,4 +32,8 @@ export {
 	DBLive,
 	DrizzleLive,
 } from "./service";
-export { isLockTimeout, uniqueViolationConstraint } from "./sql-failure";
+export {
+	isLockTimeout,
+	sqlDiagnostics,
+	uniqueViolationConstraint,
+} from "./sql-failure";
