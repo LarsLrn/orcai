@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { listInvitationsTool } from "@/lib/ai/tools/assistant/members/list-invitations";
 import { createAssistantTurn } from "@/lib/ai/tools/assistant/turn-state";
-import { mapEffectErrors } from "@/lib/orpc/implementation/error-mapping";
+import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
 
@@ -90,7 +90,7 @@ describe("authorization reads at an input token", () => {
 				// The app maps a procedure's failures, so the tool reads them as refusals.
 				context: {
 					...context,
-					"effect/wrap": mapEffectErrors,
+					"effect/wrap": effectWrap,
 				},
 				turn: createAssistantTurn({
 					zedToken: beforeDemotion,

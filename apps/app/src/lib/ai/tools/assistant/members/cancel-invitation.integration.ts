@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mapEffectErrors } from "@/lib/orpc/implementation/error-mapping";
+import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
 import { createAssistantTurn } from "../turn-state";
@@ -45,7 +45,7 @@ describe("cancelInvitation", () => {
 					{
 						context: {
 							...context,
-							"effect/wrap": mapEffectErrors,
+							"effect/wrap": effectWrap,
 						},
 						turn: createAssistantTurn({
 							zedToken: token,

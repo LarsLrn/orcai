@@ -1,5 +1,4 @@
 import { uniqueViolationConstraint } from "@orcai/db";
-import { logFailure } from "@orcai/observability";
 import { isUnavailable } from "@orcai/spice-db";
 import { ORPCError, type ORPCErrorCode } from "@orpc/server";
 import { isAbortError } from "@orpc/shared";
@@ -7,7 +6,6 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { isClientErrorCode } from "@/lib/effect/services/client-error-code";
 import {
 	type AppError,
 	ErrorTags,
@@ -174,19 +172,3 @@ export const mapEffectErrors = <A, E>(
 				: Effect.fail(causeToORPCError(cause) as E),
 		),
 	);
-
-/** Logs a failed procedure: client errors at info, everything else at error, client aborts not at all. */
-export const logProcedureError = (error: unknown): Effect.Effect<void> => {
-	if (isAbortError(error)) {
-		return Effect.void;
-	}
-
-	const orpcError = unknownToORPCError(error);
-	return logFailure("ORPC procedure failed", orpcError.cause ?? orpcError, {
-		expected: isClientErrorCode(orpcError.code),
-	}).pipe(
-		Effect.annotateLogs({
-			"orpc.error.code": orpcError.code,
-		}),
-	);
-};

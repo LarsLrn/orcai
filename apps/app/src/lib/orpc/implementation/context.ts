@@ -1,10 +1,9 @@
-import { withActiveSpan } from "@orcai/observability";
 import { getCookie } from "@orpc/server/helpers";
 import { secureCookiesFor } from "@/lib/authz/zed-token";
 import { runtime } from "@/lib/effect/runtime";
 import { loadAppConfigSync } from "@/lib/effect/services/config";
 import { COOKIES, HEADERS } from "@/settings/constants";
-import { mapEffectErrors } from "./error-mapping";
+import { effectWrap } from "./effect-wrap";
 import type { ORPCContext } from "./os";
 
 const secureCookies = secureCookiesFor(loadAppConfigSync().auth.url);
@@ -25,6 +24,6 @@ export async function createORPCContext(params: {
 		},
 		secureCookies,
 		"effect/context": await runtime.context(),
-		"effect/wrap": (effect) => mapEffectErrors(withActiveSpan(effect)),
+		"effect/wrap": effectWrap,
 	};
 }

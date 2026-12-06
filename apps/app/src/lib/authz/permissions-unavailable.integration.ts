@@ -5,7 +5,7 @@ import { ORPCError } from "@orpc/server";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import { toolErrorText } from "@/lib/ai/tools/tool-error";
-import { mapEffectErrors } from "@/lib/orpc/implementation/error-mapping";
+import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
@@ -96,7 +96,7 @@ const setup = async () => {
 		return {
 			context: {
 				...options.context,
-				"effect/wrap": mapEffectErrors,
+				"effect/wrap": effectWrap,
 				"effect/context": objectType
 					? Context.add(context, SpiceDbService, {
 							spice: failingReadsAbout(spice, objectType),
