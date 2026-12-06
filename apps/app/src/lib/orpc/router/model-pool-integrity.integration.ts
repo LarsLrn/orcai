@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import type { ModelId, ProviderId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import { awaitLockWaiters, holdLock, rejection } from "@orcai/testing";
+import { awaitLockWaiters, holdLock } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainErrorOf,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 
 const { run, organizationWith, caller } = appIntegration();
 
@@ -158,7 +163,7 @@ const overlap = async <A, B>(
 	const settled = (promise: Promise<unknown>) =>
 		promise.then(
 			() => "ok" as const,
-			(error: unknown) => error,
+			(error: unknown) => domainErrorOf(error),
 		);
 	const writes: Promise<unknown>[] = [];
 	try {
@@ -177,7 +182,7 @@ test(
 	async () => {
 		const { a, b, model, createPool, move } = await setup();
 		await createPool();
-		expect(await rejection(move(b.id))).toMatchObject({
+		expect(await domainRejection(move(b.id))).toMatchObject({
 			reason: "MODEL_IN_QUOTA_POOLS",
 		});
 		expect(await stored(model.id)).toEqual({

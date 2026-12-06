@@ -8,7 +8,6 @@ import {
 	sendHeadObjectCommand,
 } from "@orcai/s3/server";
 import type { StorageUploadRoute, UploadFileObject } from "@orcai/schema";
-import { rejection } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { deleteOrganizationsWithAuthorization } from "@/lib/organizations/organization-lifecycle";
@@ -216,7 +215,7 @@ describe("profile pictures", () => {
 			]);
 			const { storage } = await procedures();
 			const sign = async (type: string, size: number) =>
-				rejection(
+				domainRejection(
 					run(
 						storage.createUploadUrls(
 							{
