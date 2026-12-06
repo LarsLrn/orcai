@@ -1,5 +1,5 @@
 import type { BlockId, OrganizationId, UserId } from "@orcai/core";
-import { DB, dbSchema } from "@orcai/db";
+import { DB, dbSchema, uniqueViolationConstraint } from "@orcai/db";
 import type {
 	AccessAncestor,
 	ResourceGrant as ResourceGrantView,
@@ -26,6 +26,7 @@ import {
 	notInArray,
 } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import {
 	activeGrants,
 	grantResourceAccess,
@@ -39,12 +40,19 @@ import {
 	visibleUserSearch,
 } from "@/lib/authz/email-visibility";
 import { visibleGroupScope } from "@/lib/authz/group-visibility";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { requireAdministersIn } from "@/lib/authz/resource-authority";
 import { scopedResourceRef } from "@/lib/authz/scoped-resource-id";
 import { readRevision } from "@/lib/authz/zed-token";
 import { listingImpact, setListing } from "@/lib/catalogue/listing";
+import * as AppErrors from "@/lib/effect/utils/errors";
 import { libraryAccess } from "@/lib/library/library-access";
 import { authed } from "@/lib/orpc/implementation/authed";
+import {
+	type DeclaredErrorConstructors,
+	declaredErrors,
+} from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { requireResourceAccess } from "@/lib/orpc/middlewares/permission";
 import { handOverItem, itemReceivers } from "@/lib/ownership/ownership";
@@ -252,9 +260,9 @@ const collectAncestors = (resource: ResourceIdentity) =>
 const getInheritedAccess = authed.resource.inheritedAccess
 	.use(requireOrganization())
 	.use(requireResourceAccess("manage_access"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
-		const ancestors = yield* collectAncestors(input);
+		const ancestors = yield* collectAncestors(input).pipe(Effect.orDie);
 		const botIds = ancestors.flatMap((ancestor) =>
 			ancestor.resourceType === "bot"
 				? [
@@ -302,7 +310,8 @@ const getInheritedAccess = authed.resource.inheritedAccess
 					inArray(dbSchema.resourceGrant.resourceId, ancestorIds),
 					isNull(dbSchema.resourceGrant.revokedAt),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 		const { userIds, groupIds } = splitPrincipalIds(grants);
 
 		const publicAncestors = yield* db
@@ -316,7 +325,8 @@ const getInheritedAccess = authed.resource.inheritedAccess
 					inArray(dbSchema.resourceVisibility.resourceId, ancestorIds),
 					eq(dbSchema.resourceVisibility.visibility, "public"),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		const reader = {
 			userId: context.auth.user.id,
@@ -330,7 +340,7 @@ const getInheritedAccess = authed.resource.inheritedAccess
 			{
 				concurrency: "unbounded",
 			},
-		);
+		).pipe(permissionRead(errors));
 		const visibleBotIds = botIds.filter((id) => readableBots.has(id));
 		const visibleBlockIds = blockIds.filter((id) => readableBlocks.has(id));
 
@@ -354,7 +364,7 @@ const getInheritedAccess = authed.resource.inheritedAccess
 						.from(dbSchema.block)
 						.where(inArray(dbSchema.block.id, visibleBlockIds))
 				: Effect.succeed([]),
-		]);
+		]).pipe(Effect.orDie);
 
 		const named: AccessAncestor[] = [
 			...botRows.map((row) => ({
@@ -399,6 +409,7 @@ const requireSharing = (
 			zedToken?: string;
 		};
 	},
+	errors: DeclaredErrorConstructors,
 ) =>
 	requireAdministersIn({
 		resource: scopedResourceRef(input),
@@ -408,22 +419,31 @@ const requireSharing = (
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
 		},
-	});
+	}).pipe(
+		withPermissionsUnavailable,
+		Effect.catchTags(
+			Struct.pick(declaredErrors(errors), [
+				"ForbiddenError",
+				"UnavailableError",
+			]),
+			Effect.die,
+		),
+	);
 
 const listResourceGrants = authed.resource.listGrants
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
-		yield* requireSharing(input, context);
+	.effect(function* ({ input, context, errors }) {
+		yield* requireSharing(input, context, errors);
 		const grants = yield* activeGrants(
 			input,
 			context.auth.session.activeOrganizationId,
-		);
+		).pipe(Effect.orDie);
 		const data = yield* hydrateGrants({
 			grants,
 			resource: input,
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data,
@@ -437,8 +457,8 @@ const listResourceGrants = authed.resource.listGrants
  */
 const listResourcePrincipals = authed.resource.listPrincipals
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
-		yield* requireSharing(input, context);
+	.effect(function* ({ input, context, errors }) {
+		yield* requireSharing(input, context, errors);
 		const db = yield* DB;
 		const orgIds = [
 			context.auth.session.activeOrganizationId,
@@ -447,7 +467,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 			organizationIds: orgIds,
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		});
+		}).pipe(permissionRead(errors));
 		const query = input.query?.trim();
 		const searchLike = query ? literalSearch(query) : undefined;
 		const wantsUsers = !input.principalType || input.principalType === "user";
@@ -468,6 +488,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 							isNull(dbSchema.resourceGrant.revokedAt),
 						),
 					)
+					.pipe(Effect.orDie)
 			: [];
 		const { userIds: grantedUserIds, groupIds: grantedGroupIds } =
 			splitPrincipalIds(granted);
@@ -493,6 +514,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 						eq(dbSchema.user.id, dbSchema.member.userId),
 					)
 					.where(userScope)
+					.pipe(Effect.orDie)
 			: [];
 		const userTotal = userCount?.count ?? 0;
 		const users =
@@ -508,6 +530,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 						.orderBy(asc(dbSchema.user.name), asc(dbSchema.user.id))
 						.limit(input.pageSize)
 						.offset(offset)
+						.pipe(Effect.orDie)
 				: [];
 
 		const groupScope = wantsGroups
@@ -516,7 +539,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 						organizationIds: orgIds,
 						userId: context.auth.user.id,
 						zedToken: readRevision(context),
-					}),
+					}).pipe(permissionRead(errors)),
 					isNull(dbSchema.group.deletedAt),
 					grantedGroupIds.length > 0
 						? notInArray(dbSchema.group.id, grantedGroupIds)
@@ -531,6 +554,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 					})
 					.from(dbSchema.group)
 					.where(groupScope)
+					.pipe(Effect.orDie)
 			: [];
 		const groupSlots = input.pageSize - users.length;
 		const groups =
@@ -553,6 +577,7 @@ const listResourcePrincipals = authed.resource.listPrincipals
 						)
 						.limit(groupSlots)
 						.offset(Math.max(0, offset - userTotal))
+						.pipe(Effect.orDie)
 				: [];
 
 		const principals: ResourcePrincipal[] = [
@@ -572,9 +597,27 @@ const listResourcePrincipals = authed.resource.listPrincipals
 		};
 	});
 
+/** The request names a principal twice. */
+const failOnRepeatedPrincipal = <A, E, R>(grant: Effect.Effect<A, E, R>) =>
+	grant.pipe(
+		Effect.catchIf(
+			(error) =>
+				uniqueViolationConstraint(error) ===
+				"resource_grant_active_principal_unique",
+			(cause) =>
+				Effect.fail(
+					new AppErrors.ConflictError({
+						reason: "ALREADY_EXISTS",
+						message: "The grant names a principal twice.",
+						cause,
+					}),
+				),
+		),
+	);
+
 const grantAccess = authed.resource.grant
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { grants, zedToken } = yield* grantResourceAccess({
 			resource: input,
 			organizationId: context.auth.session.activeOrganizationId,
@@ -584,13 +627,26 @@ const grantAccess = authed.resource.grant
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
 			},
-		});
+		}).pipe(
+			failOnRepeatedPrincipal,
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ConflictError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 		const data = yield* hydrateGrants({
 			grants,
 			resource: input,
 			userId: context.auth.user.id,
 			zedToken: zedToken ?? readRevision(context),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data,
@@ -600,7 +656,7 @@ const grantAccess = authed.resource.grant
 
 const revokeAccess = authed.resource.revoke
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const revoked = yield* revokeResourceAccess({
 			resource: input,
 			organizationId: context.auth.session.activeOrganizationId,
@@ -609,7 +665,18 @@ const revokeAccess = authed.resource.revoke
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
 			},
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
@@ -634,7 +701,8 @@ const getResourceVisibility = authed.resource.getVisibility
 					eq(dbSchema.resourceVisibility.resourceId, input.resourceId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 
 		return {
 			data: {
@@ -647,7 +715,7 @@ const getResourceVisibility = authed.resource.getVisibility
 
 const setVisibility = authed.resource.setVisibility
 	.use(requireResourceAccess("manage_access"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const data = yield* setListing({
 			resource: scopedResourceRef(input),
 			visibility: input.visibility,
@@ -656,7 +724,18 @@ const setVisibility = authed.resource.setVisibility
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
 			},
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			data,
@@ -665,24 +744,24 @@ const setVisibility = authed.resource.setVisibility
 
 const getListingImpact = authed.resource.listingImpact
 	.use(requireResourceAccess("manage_access"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		return {
 			data: yield* listingImpact(scopedResourceRef(input), {
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
-			}),
+			}).pipe(permissionRead(errors)),
 		};
 	});
 
 const findManyResources = authed.resource.findMany
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const data = yield* readableResources({
 			resources: input.resources,
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data,
@@ -692,13 +771,15 @@ const findManyResources = authed.resource.findMany
 
 const listRecentResources = authed.resource.listRecent
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const access = yield* libraryAccess({
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context, input),
 		});
-		const data = yield* recentResources(access, input.limit);
+		const data = yield* recentResources(access, input.limit).pipe(
+			permissionRead(errors),
+		);
 
 		return {
 			data,
@@ -708,14 +789,24 @@ const listRecentResources = authed.resource.listRecent
 
 const listReceivers = authed.resource.receivers
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const data = yield* itemReceivers({
 			resource: input,
 			actorId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			search: input.search,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			data,
 			rowCount: data.length,
@@ -724,13 +815,22 @@ const listReceivers = authed.resource.receivers
 
 const handOver = authed.resource.handOver
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* handOverItem({
 			resource: input,
 			actorId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			receiverId: input.receiverId,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 			message: "Handed over",

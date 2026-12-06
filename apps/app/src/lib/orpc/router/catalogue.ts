@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { readRevision } from "@/lib/authz/zed-token";
 import {
 	addBotBlocks,
@@ -10,6 +13,7 @@ import {
 	listCatalogue,
 } from "@/lib/catalogue/catalogue-browse";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 
 const list = authed.catalogue.list
@@ -18,22 +22,29 @@ const list = authed.catalogue.list
 		return yield* listCatalogue(
 			input,
 			context.auth.session.activeOrganizationId,
-		);
+		).pipe(Effect.orDie);
 	});
 
 const counts = authed.catalogue.counts.effect(function* ({ input }) {
 	return {
-		data: yield* catalogueCounts(input.search),
+		data: yield* catalogueCounts(input.search).pipe(Effect.orDie),
 	};
 });
 
 const find = authed.catalogue.find
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		return {
 			data: yield* findCatalogueEntry(
 				input.entry,
 				context.auth.session.activeOrganizationId,
+			).pipe(
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"NotFoundError",
+					]),
+					Effect.die,
+				),
 			),
 		};
 	});
@@ -41,6 +52,7 @@ const find = authed.catalogue.find
 const add = authed.catalogue.add.use(requireOrganization()).effect(function* ({
 	input,
 	context,
+	errors,
 }) {
 	return {
 		data: yield* addResource({
@@ -51,13 +63,24 @@ const add = authed.catalogue.add.use(requireOrganization()).effect(function* ({
 				userId: context.auth.user.id,
 				zedToken: readRevision(context, input),
 			},
-		}),
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		),
 	};
 });
 
 const addBlocks = authed.catalogue.addBlocks
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		return {
 			data: {
 				addedBlocks: yield* addBotBlocks({
@@ -67,14 +90,25 @@ const addBlocks = authed.catalogue.addBlocks
 						userId: context.auth.user.id,
 						zedToken: readRevision(context, input),
 					},
-				}),
+				}).pipe(
+					withPermissionsUnavailable,
+					Effect.catchTags(
+						Struct.pick(declaredErrors(errors), [
+							"BadRequestError",
+							"ForbiddenError",
+							"NotFoundError",
+							"UnavailableError",
+						]),
+						Effect.die,
+					),
+				),
 			},
 		};
 	});
 
 const remove = authed.catalogue.remove
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		return {
 			data: {
 				changed: yield* removeResource({
@@ -84,7 +118,18 @@ const remove = authed.catalogue.remove
 						userId: context.auth.user.id,
 						zedToken: readRevision(context, input),
 					},
-				}),
+				}).pipe(
+					withPermissionsUnavailable,
+					Effect.catchTags(
+						Struct.pick(declaredErrors(errors), [
+							"BadRequestError",
+							"ForbiddenError",
+							"NotFoundError",
+							"UnavailableError",
+						]),
+						Effect.die,
+					),
+				),
 			},
 		};
 	});

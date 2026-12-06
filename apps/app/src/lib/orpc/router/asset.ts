@@ -12,6 +12,7 @@ import { fitMetadataToSourceType, metadataSchema } from "@orcai/schema";
 import { checkEntityPermission } from "@orcai/spice-db";
 import { and, eq, getColumns, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { listAssetTiles } from "@/lib/assets/asset-list";
 import { createAssetsFromUploads } from "@/lib/assets/intake";
 import { assetsMissingMetadata } from "@/lib/assets/metadata";
@@ -19,6 +20,7 @@ import { prepareAgainError } from "@/lib/assets/prepare-again";
 import { permittedIds } from "@/lib/authz/content-access";
 import { requireEligibleOwner } from "@/lib/authz/eligible-owner";
 import { getEntityCapabilities } from "@/lib/authz/entity-capabilities";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import {
 	deleteResourcesWithAuthorization,
@@ -29,12 +31,14 @@ import { readRevision } from "@/lib/authz/zed-token";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { libraryAccess } from "@/lib/library/library-access";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { requireEntityAccess } from "@/lib/orpc/middlewares/permission";
 
 const listAssets = authed.asset.list
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const reader = {
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
@@ -44,7 +48,17 @@ const listAssets = authed.asset.list
 			input,
 			reader,
 			access: yield* libraryAccess(reader),
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 	});
 
 const findAsset = authed.asset.find
@@ -54,7 +68,7 @@ const findAsset = authed.asset.find
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		const [query] = yield* db
@@ -71,10 +85,11 @@ const findAsset = authed.asset.find
 				dbSchema.organization,
 				eq(dbSchema.organization.id, dbSchema.resourceScope.organizationId),
 			)
-			.where(eq(dbSchema.asset.id, input.id));
+			.where(eq(dbSchema.asset.id, input.id))
+			.pipe(Effect.orDie);
 
 		if (!query) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "ASSET_NOT_FOUND",
 					message: "Asset not found",
@@ -93,7 +108,7 @@ const findAsset = authed.asset.find
 				permission: "read",
 				userId: context.auth.user.id,
 				zedToken,
-			}));
+			}).pipe(permissionRead(errors)));
 		return {
 			data: {
 				...asset,
@@ -105,7 +120,7 @@ const findAsset = authed.asset.find
 					userId: context.auth.user.id,
 					organizationId: context.auth.session.activeOrganizationId,
 					zedToken,
-				}),
+				}).pipe(permissionRead(errors)),
 			},
 		};
 	});
@@ -116,7 +131,7 @@ const saveAsset = authed.asset.save
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		// Under the row lock a generation applying meanwhile waits, and its
@@ -167,6 +182,16 @@ const saveAsset = authed.asset.save
 					});
 				return saved;
 			}),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		return {
@@ -180,7 +205,7 @@ const addAssetToLibrary = authed.asset.addToLibrary
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const resource = {
 			resourceType: "asset" as const,
@@ -230,6 +255,16 @@ const addAssetToLibrary = authed.asset.addToLibrary
 					});
 				return asset;
 			}),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		const admitted = yield* admit({
@@ -239,7 +274,7 @@ const addAssetToLibrary = authed.asset.addToLibrary
 			],
 			mode: "apply",
 			onlyMissing: true,
-		});
+		}).pipe(Effect.orDie);
 
 		return {
 			data:
@@ -254,11 +289,11 @@ const addAssetToLibrary = authed.asset.addToLibrary
 
 const createAssetsFromUploadsProcedure = authed.asset.createFromUploads
 	.use(requireOrganization("create_asset"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const route = UPLOAD_ROUTES[input.route];
 
 		if (input.files.length > route.maxFiles) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: "UPLOAD_TOO_MANY_FILES",
 					params: {
@@ -275,14 +310,18 @@ const createAssetsFromUploadsProcedure = authed.asset.createFromUploads
 			uploadKey: input.uploadKey,
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
-		});
+		}).pipe(Effect.orDie);
 		return {
 			data: results,
 			runId,
 		};
 	});
 
-const deleteAssets = authed.asset.delete.effect(function* ({ input, context }) {
+const deleteAssets = authed.asset.delete.effect(function* ({
+	input,
+	context,
+	errors,
+}) {
 	yield* deleteResourcesWithAuthorization({
 		resourceType: "asset",
 		resourceIds: input.refs.map((ref) => ref.id),
@@ -290,7 +329,17 @@ const deleteAssets = authed.asset.delete.effect(function* ({ input, context }) {
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
 		},
-	});
+	}).pipe(
+		withPermissionsUnavailable,
+		Effect.catchTags(
+			Struct.pick(declaredErrors(errors), [
+				"ForbiddenError",
+				"NotFoundError",
+				"UnavailableError",
+			]),
+			Effect.die,
+		),
+	);
 
 	return {
 		success: true,
@@ -304,7 +353,7 @@ const prepareAssetAgainProcedure = authed.asset.prepareAgain
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* writePermitted(
 			{
 				resourceType: "asset",
@@ -325,6 +374,16 @@ const prepareAssetAgainProcedure = authed.asset.prepareAgain
 			Effect.catchTag("PrepareAgainRefused", (refused) =>
 				Effect.fail(prepareAgainError(refused)),
 			),
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		return {
@@ -339,7 +398,7 @@ const generateAssetMetadata = authed.asset.generateMetadata
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { result: admitted } = yield* writePermitted(
 			{
 				resourceType: "asset",
@@ -371,13 +430,25 @@ const generateAssetMetadata = authed.asset.generateMetadata
 						},
 					}),
 			),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 		if (admitted.length === 0) {
-			return yield* new AppErrors.BadRequestError({
-				reason: "METADATA_GENERATION_UNAVAILABLE",
-				message:
-					"The asset is not a prepared library asset of an organisation with a utility model",
-			});
+			return yield* declaredErrors(errors).BadRequestError(
+				new AppErrors.BadRequestError({
+					reason: "METADATA_GENERATION_UNAVAILABLE",
+					message:
+						"The asset is not a prepared library asset of an organisation with a utility model",
+				}),
+			);
 		}
 
 		return {
@@ -392,7 +463,7 @@ const dismissMetadataSuggestion = authed.asset.dismissMetadataSuggestion
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		yield* writePermitted(
 			{
@@ -417,6 +488,16 @@ const dismissMetadataSuggestion = authed.asset.dismissMetadataSuggestion
 						eq(dbSchema.asset.metadataGeneration, input.generation),
 					),
 				),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		return {
@@ -426,12 +507,12 @@ const dismissMetadataSuggestion = authed.asset.dismissMetadataSuggestion
 
 const missingMetadata = authed.asset.missingMetadata
 	.use(requireOrganization())
-	.effect(function* ({ context }) {
+	.effect(function* ({ context, errors }) {
 		const assetIds = yield* assetsMissingMetadata({
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context),
-		});
+		}).pipe(permissionRead(errors));
 		return {
 			count: assetIds.length,
 		};
@@ -439,7 +520,7 @@ const missingMetadata = authed.asset.missingMetadata
 
 const generateMissingMetadata = authed.asset.generateMissingMetadata
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const actor = {
 			userId: context.auth.user.id,
@@ -449,7 +530,7 @@ const generateMissingMetadata = authed.asset.generateMissingMetadata
 			...actor,
 			organizationId,
 			ids: input.ids,
-		});
+		}).pipe(permissionRead(errors));
 		// The assets' home is the organisation; under its lock a revocation committed first drops them.
 		const { result: admitted } = yield* writeRelationships(
 			{
@@ -478,6 +559,14 @@ const generateMissingMetadata = authed.asset.generateMissingMetadata
 						}),
 				);
 			}),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 		return {
 			count: admitted.length,
