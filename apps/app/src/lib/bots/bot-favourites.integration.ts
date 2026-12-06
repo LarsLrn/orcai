@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { BotId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import type { ListBotsInput } from "@orcai/schema";
-import { rejection } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
@@ -218,7 +217,9 @@ describe("setFavourite", () => {
 			const { owner, save, setFavourite, favouriteRows } = await library();
 			const botId = await save("Draft", "draft");
 
-			expect(await rejection(setFavourite(owner, botId, true))).toMatchObject({
+			expect(
+				await domainRejection(setFavourite(owner, botId, true)),
+			).toMatchObject({
 				reason: "BOT_NOT_PUBLISHED",
 			});
 			expect(await favouriteRows(botId)).toHaveLength(0);
