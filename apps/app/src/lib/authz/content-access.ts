@@ -9,6 +9,7 @@ import { type AnyColumn, and, inArray, type SQL, sql } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import * as Effect from "effect/Effect";
 import { permissionDenied } from "@/lib/authz/permission-denied";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { grantReaches } from "@/lib/authz/reaching-groups";
 import * as AppErrors from "@/lib/effect/utils/errors";
 
@@ -235,4 +236,5 @@ export const requirePermitted = <Type extends AuthzResourceType>(
 						}),
 			);
 		}),
+		withPermissionsUnavailable,
 	);

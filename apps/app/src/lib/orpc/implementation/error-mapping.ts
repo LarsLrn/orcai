@@ -6,11 +6,8 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import {
-	type AppError,
-	ErrorTags,
-	UnavailableError,
-} from "@/lib/effect/utils/errors";
+import { permissionsUnavailable } from "@/lib/authz/permissions-unavailable";
+import { type AppError, ErrorTags } from "@/lib/effect/utils/errors";
 
 type AnyORPCError = ORPCError<ORPCErrorCode, unknown>;
 
@@ -97,14 +94,7 @@ const appErrorToORPCError = (error: AppError): AnyORPCError => {
 		// Other SpiceDB failures, a malformed token among them, stay a 500.
 		case ErrorTags.SPICE_DB:
 			return isUnavailable(error)
-				? appErrorToORPCError(
-						new UnavailableError({
-							reason: "PERMISSIONS_UNAVAILABLE",
-							message:
-								"Permissions could not be checked right now. Try again shortly.",
-							cause: error,
-						}),
-					)
+				? appErrorToORPCError(permissionsUnavailable(error))
 				: new ORPCError("INTERNAL_SERVER_ERROR", {
 						cause: error,
 					});
