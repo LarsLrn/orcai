@@ -10,6 +10,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -30,10 +31,16 @@ const outcomeOf = (operation: Promise<unknown>) =>
 			reason: undefined,
 			params: undefined,
 		}),
-		(error: { reason?: string; params?: unknown }) => ({
-			reason: error.reason ?? "failed",
-			params: error.params,
-		}),
+		(error: unknown) => {
+			const failure = domainErrorOf(error) as {
+				reason?: string;
+				params?: unknown;
+			};
+			return {
+				reason: failure.reason ?? "failed",
+				params: failure.params,
+			};
+		},
 	);
 
 const reasonOf = async (operation: Promise<unknown>) =>

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { DB, dbSchema } from "@orcai/db";
-import { rejection } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,6 +9,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -64,7 +64,7 @@ describe("requiredAuthMiddleware under TWO_FACTOR_REQUIRED", () => {
 			const me = async (actor: Actor) =>
 				run(procedures.user.me({}, await underPolicy(actor, "all")));
 
-			expect(await rejection(me(member))).toMatchObject({
+			expect(await domainRejection(me(member))).toMatchObject({
 				reason: "TWO_FACTOR_REQUIRED",
 			});
 
@@ -90,7 +90,7 @@ describe("requiredAuthMiddleware under TWO_FACTOR_REQUIRED", () => {
 				run(procedures.user.me({}, await underPolicy(actor, "admins")));
 
 			expect((await me(member)).data.id).toBe(member.user.id);
-			expect(await rejection(me(admin))).toMatchObject({
+			expect(await domainRejection(me(admin))).toMatchObject({
 				reason: "TWO_FACTOR_REQUIRED",
 			});
 		},

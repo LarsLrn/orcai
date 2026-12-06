@@ -3,9 +3,10 @@ import { INSTANCE_ADMIN_ROLE } from "@orcai/core";
 import { userIdSchema } from "@orcai/schema";
 import { call, ORPCError, os } from "@orpc/server";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { BetterAuth } from "@/lib/auth/better-auth";
 import { AppConfigService } from "@/lib/effect/services/config";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import {
 	requiredAuthMiddleware,
@@ -61,8 +62,26 @@ const requestContext = () => ({
 			},
 		} as never),
 	) as AppEffectContext["effect/context"],
-	"effect/wrap": effectWrap,
 });
+
+/** A request context that keeps how each middleware's effect exited. */
+const observedContext = () => {
+	const exits: Exit.Exit<unknown, unknown>[] = [];
+	return {
+		exits,
+		context: {
+			...requestContext(),
+			"effect/wrap": <A>(effect: Effect.Effect<A, unknown>) =>
+				effect.pipe(
+					Effect.onExit((exit) =>
+						Effect.sync(() => {
+							exits.push(exit);
+						}),
+					),
+				),
+		},
+	};
+};
 
 const signedInAs = (role: string) => {
 	session = {
@@ -120,29 +139,37 @@ describe("requiredAuthMiddleware", () => {
 
 	test("a signed-out request is refused", async () => {
 		session = null;
+		const { exits, context } = observedContext();
 
 		const error = await rejection(
 			call(outer, undefined, {
-				context: requestContext(),
+				context,
 			}),
 		);
 
 		expect(error.code).toBe("UNAUTHORIZED");
+		expect(exits.map(Exit.isFailure)).toEqual([
+			true,
+		]);
+		expect(exits.some((exit) => Exit.hasDies(exit))).toBe(false);
 		expect(getSession).toHaveBeenCalledTimes(1);
 	});
 
-	test("a failing session lookup answers as an internal error with its cause", async () => {
+	test("a failing session lookup is a defect with its cause, not a refusal", async () => {
 		const failure = new Error("database unavailable");
 		getSession.mockImplementationOnce(() => Promise.reject(failure));
 
-		const error = await rejection(
-			call(outer, undefined, {
-				context: requestContext(),
-			}),
-		);
+		const { exits, context } = observedContext();
 
-		expect(error.code).toBe("INTERNAL_SERVER_ERROR");
-		expect((error.cause as Error).cause).toBe(failure);
+		const error = await call(outer, undefined, {
+			context,
+		}).catch((cause: unknown) => cause);
+
+		expect(error).not.toBeInstanceOf(ORPCError);
+		expect((error as Error).cause).toBe(failure);
+		expect(exits.map((exit) => Exit.hasDies(exit))).toEqual([
+			true,
+		]);
 	});
 
 	test("a context that only claims to be authenticated is not trusted", async () => {

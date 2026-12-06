@@ -393,7 +393,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "UNAUTHORIZED",
-					message: "Unauthorized",
+					message: "Unauthorized access.",
 					data: {
 						reason: "AUTH_REQUIRED",
 					},
@@ -410,7 +410,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "FORBIDDEN",
-					message: "Forbidden",
+					message: "Forbidden access.",
 					data: {
 						reason: "INSTANCE_ADMIN_REQUIRED",
 						allowed: false,
@@ -438,7 +438,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "FORBIDDEN",
-					message: "Forbidden",
+					message: "Forbidden access.",
 					data: {
 						reason: "PERMISSION_DENIED",
 						allowed: false,
@@ -463,7 +463,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "BAD_REQUEST",
-					message: "Bad Request",
+					message: "Bad request.",
 					data: {
 						reason: "ACTIVE_ORGANIZATION_REQUIRED",
 					},
@@ -489,7 +489,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "NOT_FOUND",
-					message: "Not Found",
+					message: "Resource not found.",
 					data: {},
 				},
 				logged: [
@@ -664,7 +664,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "SERVICE_UNAVAILABLE",
-					message: "Service Unavailable",
+					message: "Service unavailable.",
 					data: {
 						reason: "PERMISSIONS_UNAVAILABLE",
 					},
@@ -870,7 +870,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 				error: {
 					defined: true,
 					code: "UNAUTHORIZED",
-					message: "Unauthorized",
+					message: "Unauthorized access.",
 					data: {
 						reason: "AUTH_REQUIRED",
 					},
@@ -895,7 +895,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 				error: {
 					defined: true,
 					code: "FORBIDDEN",
-					message: "Forbidden",
+					message: "Forbidden access.",
 					data: {
 						reason: "PERMISSION_DENIED",
 						allowed: false,
@@ -923,7 +923,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 				error: {
 					defined: true,
 					code: "BAD_REQUEST",
-					message: "Bad Request",
+					message: "Bad request.",
 					data: {
 						reason: "ACTIVE_ORGANIZATION_REQUIRED",
 					},
@@ -947,7 +947,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 				error: {
 					defined: true,
 					code: "NOT_FOUND",
-					message: "Not Found",
+					message: "Resource not found.",
 					data: {},
 				},
 				text: "NOT_FOUND: Resource not found",

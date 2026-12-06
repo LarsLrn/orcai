@@ -5,7 +5,6 @@ import { SpiceDbService } from "@orcai/spice-db";
 import { spiceClient } from "@orcai/spice-db/testing";
 import { call, os, type } from "@orpc/server";
 import * as Context from "effect/Context";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import type { AuthContext } from "@/lib/orpc/middlewares/auth";
 import { requireEntityPermission } from "./require";
@@ -64,7 +63,6 @@ const requestContext = (requestToken: string, revisions: Revisions) => ({
 				}),
 		}),
 	}) as AppEffectContext["effect/context"],
-	"effect/wrap": effectWrap,
 });
 
 const base = os.$context<AppEffectContext & AuthContext>();

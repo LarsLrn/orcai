@@ -9,6 +9,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -480,7 +481,9 @@ describe("chat pins", () => {
 			const chat = await createChat(owner, "Mine");
 			const conversation = await createAssistantConversation(owner, "Hello");
 
-			expect(await rejection(pin(other, chat.chatId, true))).toMatchObject({
+			expect(
+				await domainRejection(pin(other, chat.chatId, true)),
+			).toMatchObject({
 				reason: "PERMISSION_DENIED",
 			});
 			expect(await rejection(pin(owner, conversation, true))).toMatchObject({

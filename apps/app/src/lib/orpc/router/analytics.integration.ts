@@ -15,7 +15,7 @@ import type {
 	ModelPrices,
 	OrganizationAnalytics,
 } from "@orcai/schema";
-import { createOrganization, createUser, rejection } from "@orcai/testing";
+import { createOrganization, createUser } from "@orcai/testing";
 import { and, eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { removeMembers } from "@/lib/organizations/organization-membership";
@@ -23,6 +23,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -601,9 +602,11 @@ describe("organization analytics", () => {
 				],
 			});
 
-			expect(await rejection(org.analytics(org.member, 7))).toMatchObject({
-				_tag: "ForbiddenError",
-			});
+			expect(await domainRejection(org.analytics(org.member, 7))).toMatchObject(
+				{
+					_tag: "ForbiddenError",
+				},
+			);
 			const { users, totals } = await other.analytics(other.admin, 7);
 			expect(users).toEqual([]);
 			expect(totals.requests).toBe(0);
@@ -837,7 +840,9 @@ describe("organization analytics scope", () => {
 					usage(4, 4),
 				],
 			});
-			expect(await rejection(first.analytics(first.member, 7))).toMatchObject({
+			expect(
+				await domainRejection(first.analytics(first.member, 7)),
+			).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 
@@ -1140,7 +1145,7 @@ describe("instance analytics", () => {
 					),
 				).then(({ data }) => data);
 
-			expect(await rejection(instance(org.admin))).toMatchObject({
+			expect(await domainRejection(instance(org.admin))).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 			const { organizations } = await instance(

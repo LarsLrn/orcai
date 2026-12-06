@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { DB, dbSchema } from "@orcai/db";
-import { rejection } from "@orcai/testing";
 import { and, eq } from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { coreDependenciesHealthy } from "@/lib/health/health";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 
 const { run, organizationWith, procedureOptions, instanceAdmin } =
 	appIntegration();
@@ -42,14 +45,14 @@ describe("instance health", () => {
 			const admin = await instanceAdmin(organizationId);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					run(procedures.health.instance({}, await procedureOptions(orgAdmin))),
 				),
 			).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.health.sendTestEmail(
 							{},

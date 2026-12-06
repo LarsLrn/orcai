@@ -15,6 +15,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	onEmbeddingIndex,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
@@ -361,7 +362,7 @@ describe("browsing a repository's passages", () => {
 			const { outsider, blockId, zedToken } = await repositoryWith(1);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					browse(outsider, zedToken, {
 						repositoryId: blockId,
 					}),

@@ -1,12 +1,15 @@
+import { contracts } from "@orcai/contracts";
 import { DB } from "@orcai/db";
 import { organizationIdSchema, userIdSchema } from "@orcai/schema";
 import { middlewareGen } from "@orpc/effect";
-import { os } from "@orpc/server";
+import { implement } from "@orpc/server";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import type { Auth } from "@/lib/auth/auth";
 import { requireSignedIn, signedInSession } from "@/lib/auth/signed-in";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { isInstanceAdminRole } from "@/lib/instance/instance-role";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import { withName } from "@/lib/orpc/middlewares/utils";
 import type { AuthContext } from ".";
@@ -17,6 +20,9 @@ type IncomingAuth = {
 	user?: Auth["$Infer"]["Session"]["user"];
 };
 
+/** Middleware with the errors the contracts declare. */
+const base = implement(contracts);
+
 /** The session a surrounding procedure already resolved, so a nested procedure call keeps it. */
 const resolvedAuth = (auth: IncomingAuth | undefined) =>
 	auth?.isAuthenticated === true && auth.session && auth.user
@@ -24,7 +30,7 @@ const resolvedAuth = (auth: IncomingAuth | undefined) =>
 		: undefined;
 
 export const requiredAuthMiddleware = withName(
-	os
+	base
 		.$context<
 			AppEffectContext & {
 				reqHeaders?: Headers | undefined;
@@ -33,22 +39,29 @@ export const requiredAuthMiddleware = withName(
 		>()
 		.middleware(
 			middlewareGen(function* (opts) {
-				const headers = yield* Effect.fromNullishOr(
-					opts.context.reqHeaders,
-				).pipe(
-					Effect.mapError(
-						() =>
-							new AppErrors.BadRequestError({
-								reason: "REQUEST_HEADERS_REQUIRED",
-								message: "Request headers are required for authentication.",
-							}),
-					),
-				);
+				const declared = declaredErrors(opts.errors);
+				const headers = opts.context.reqHeaders;
+				if (!headers) {
+					return yield* declared.BadRequestError(
+						new AppErrors.BadRequestError({
+							reason: "REQUEST_HEADERS_REQUIRED",
+							message: "Request headers are required for authentication.",
+						}),
+					);
+				}
 
 				const resolved = resolvedAuth(opts.context.auth);
-				const { session, user } = resolved
-					? yield* requireSignedIn(resolved)
-					: yield* signedInSession(headers);
+				const { session, user } = yield* (
+					resolved ? requireSignedIn(resolved) : signedInSession(headers)
+				).pipe(
+					Effect.catchTags(
+						Struct.pick(declared, [
+							"UnauthorizedError",
+							"ForbiddenError",
+						]),
+						Effect.die,
+					),
+				);
 				const activeOrganizationId = session.activeOrganizationId;
 
 				return yield* opts.next({
@@ -76,7 +89,7 @@ export const requiredAuthMiddleware = withName(
 );
 
 export const requirePreferencesMiddleware = withName(
-	os.$context<AppEffectContext & AuthContext>().middleware(
+	base.$context<AppEffectContext & AuthContext>().middleware(
 		middlewareGen(function* (opts) {
 			const db = yield* DB;
 
@@ -104,6 +117,12 @@ export const requirePreferencesMiddleware = withName(
 							),
 						),
 					),
+					Effect.catchTags(
+						Struct.pick(declaredErrors(opts.errors), [
+							"NotFoundError",
+						]),
+						Effect.die,
+					),
 				);
 
 			return yield* opts.next({
@@ -118,10 +137,10 @@ export const requirePreferencesMiddleware = withName(
 
 /** Requires the instance admin role on `user.role`, which grants nothing inside an organisation. */
 export const requireInstanceAdminMiddleware = withName(
-	os.$context<AppEffectContext & AuthContext>().middleware(
+	base.$context<AppEffectContext & AuthContext>().middleware(
 		middlewareGen(function* (opts) {
 			if (!isInstanceAdminRole(opts.context.auth.user.role)) {
-				return yield* Effect.fail(
+				return yield* declaredErrors(opts.errors).ForbiddenError(
 					new AppErrors.ForbiddenError({
 						reason: "INSTANCE_ADMIN_REQUIRED",
 						message: "This action requires the instance administrator.",

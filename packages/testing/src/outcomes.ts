@@ -9,11 +9,16 @@ export const rejection = (operation: Promise<unknown>) =>
 		(error: unknown) => error,
 	);
 
-/** The `reason` of what `operation` rejects with, or undefined when it resolves. */
+/** The `reason` of what `operation` rejects with, also in an oRPC error's data, or undefined when it resolves. */
 export const reasonOf = (operation: Promise<unknown>) =>
 	operation.then(
 		() => undefined,
-		(error: { reason?: string }) => error.reason,
+		(error: {
+			reason?: string;
+			data?: {
+				reason?: string;
+			};
+		}) => error.reason ?? error.data?.reason,
 	);
 
 class RolledBack<A> extends Data.TaggedError("RolledBack")<{

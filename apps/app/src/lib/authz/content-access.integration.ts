@@ -5,14 +5,24 @@ import { and, eq, inArray } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { attachAssets } from "@/lib/ai/turn/attachments";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 
 const { run, organizationWith, caller, createAsset } = appIntegration();
 
 const tagOf = (operation: Promise<unknown>) =>
-	operation.then(
-		() => undefined,
-		(error: { _tag?: string }) => error._tag,
+	domainRejection(operation).then(
+		(error) =>
+			(
+				error as
+					| {
+							_tag?: string;
+					  }
+					| undefined
+			)?._tag,
 	);
 
 /**

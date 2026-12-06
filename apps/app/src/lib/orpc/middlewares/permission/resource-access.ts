@@ -1,11 +1,14 @@
 import type { AuthzResourceType } from "@orcai/core";
 import type { EntityIdFor } from "@orcai/spice-db";
 import { middlewareGen } from "@orpc/effect";
+import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import {
 	type ResourcePermission,
 	requirePermitted,
 } from "@/lib/authz/content-access";
 import { readRevision } from "@/lib/authz/zed-token";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { permissionBase } from "./core";
 
 type ZedTokenInput = {
@@ -41,6 +44,15 @@ const resourceAccessMiddleware = permissionBase.middleware(
 				zedToken: readRevision(opts.context, input),
 			},
 			input.access,
+		).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(opts.errors), [
+					"NotFoundError",
+					"ForbiddenError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 		return yield* opts.next();
 	}),
@@ -95,6 +107,15 @@ export const requireEntitiesAccess = <Type extends AuthzResourceType, Input>(
 					zedToken: readRevision(opts.context, input),
 				},
 				access,
+			).pipe(
+				Effect.catchTags(
+					Struct.pick(declaredErrors(opts.errors), [
+						"NotFoundError",
+						"ForbiddenError",
+						"UnavailableError",
+					]),
+					Effect.die,
+				),
 			);
 			return yield* opts.next();
 		}),

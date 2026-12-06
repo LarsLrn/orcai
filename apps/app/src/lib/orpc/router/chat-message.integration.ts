@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { AssetId, ChatMessageId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import { rejection } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -134,10 +134,10 @@ describe("message ratings", () => {
 				await chatWithReply();
 			await rate(owner, "a_bit");
 
-			expect(await rejection(rate(other, "very_much"))).toMatchObject({
+			expect(await domainRejection(rate(other, "very_much"))).toMatchObject({
 				reason: "PERMISSION_DENIED",
 			});
-			expect(await rejection(ratings(other))).toMatchObject({
+			expect(await domainRejection(ratings(other))).toMatchObject({
 				reason: "PERMISSION_DENIED",
 			});
 			expect(await storedRows(messageId)).toMatchObject([
@@ -163,7 +163,7 @@ describe("message ratings", () => {
 				),
 			);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.chatMessage.rate(
 							{

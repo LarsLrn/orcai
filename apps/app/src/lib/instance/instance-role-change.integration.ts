@@ -8,6 +8,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -93,7 +94,7 @@ describe("user.setInstanceRole", () => {
 			expect(await roleOf(member)).toBe("user");
 			const demoted = await signIn(organizationId, member.user.id);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.user.listAll(
 							{
@@ -135,7 +136,7 @@ describe("user.setInstanceRole", () => {
 			]);
 
 			expect(
-				await rejection(setRole(organizationAdmin, member, "admin")),
+				await domainRejection(setRole(organizationAdmin, member, "admin")),
 			).toMatchObject({
 				reason: "INSTANCE_ADMIN_REQUIRED",
 			});

@@ -21,6 +21,7 @@ import {
 	integrationRuntime,
 	rejection,
 } from "@orcai/testing";
+import { ORPCError } from "@orpc/server";
 import { and, asc, eq, inArray, lte, max, ne, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -41,9 +42,22 @@ import "@/lib/orpc/router";
 
 export const TIMEOUT = 30_000;
 
+/** The domain error behind a failure: an oRPC error's tagged cause, else the failure itself. */
+export const domainErrorOf = (error: unknown) =>
+	error instanceof ORPCError &&
+	typeof error.cause === "object" &&
+	error.cause !== null &&
+	"_tag" in error.cause
+		? error.cause
+		: error;
+
+/** What `operation` rejects with, read as its domain error, or undefined when it resolves. */
+export const domainRejection = async (operation: Promise<unknown>) =>
+	domainErrorOf(await rejection(operation));
+
 const tagOf = (error: unknown) =>
 	(
-		error as {
+		domainErrorOf(error) as {
 			_tag?: string;
 		}
 	)._tag ?? String(error);

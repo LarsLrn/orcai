@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { AssetId, ChatMessageId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import { createOrganization, rejection } from "@orcai/testing";
+import { createOrganization } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 
 const { run, organizationWith, procedureOptions, createAsset } =
 	appIntegration();
@@ -226,7 +230,7 @@ describe("ai.recordTurnWrites", () => {
 		async () => {
 			const { other, record } = await finishedTurn();
 
-			expect(await rejection(record(other))).toMatchObject({
+			expect(await domainRejection(record(other))).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 		},

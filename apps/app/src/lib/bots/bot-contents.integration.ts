@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { BlockId } from "@orcai/core";
 import { defaultRepositoryConfig, type Repository } from "@orcai/schema";
-import { rejection } from "@orcai/testing";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -141,7 +141,7 @@ describe("a bot's contents", () => {
 					config: defaultRepositoryConfig,
 				}),
 			]);
-			expect(await rejection(contents(member, botId))).toMatchObject({
+			expect(await domainRejection(contents(member, botId))).toMatchObject({
 				_tag: "NotFoundError",
 			});
 
