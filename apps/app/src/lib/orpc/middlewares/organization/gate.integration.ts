@@ -8,7 +8,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { currentActiveOrganization } from "@/lib/authz/organization-access";
 import { AuthzService } from "@/lib/effect/services/authz";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { router } from "@/lib/orpc/router";
 import {
@@ -388,7 +387,6 @@ describe("organisation gate", () => {
 						) => ({
 							context: {
 								"effect/context": context,
-								"effect/wrap": effectWrap,
 								reqHeaders: new Headers(),
 								secureCookies: false,
 								meta: {

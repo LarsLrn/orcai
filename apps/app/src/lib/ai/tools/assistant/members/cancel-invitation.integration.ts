@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
 import { createAssistantTurn } from "../turn-state";
@@ -43,10 +42,7 @@ describe("cancelInvitation", () => {
 			const output = await run(
 				cancelInvitations(
 					{
-						context: {
-							...context,
-							"effect/wrap": effectWrap,
-						},
+						context,
 						turn: createAssistantTurn({
 							zedToken: token,
 						}),

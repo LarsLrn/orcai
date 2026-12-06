@@ -5,7 +5,6 @@ import { ORPCError } from "@orpc/server";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import { toolErrorText } from "@/lib/ai/tools/tool-error";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
@@ -96,7 +95,6 @@ const setup = async () => {
 		return {
 			context: {
 				...options.context,
-				"effect/wrap": effectWrap,
 				"effect/context": objectType
 					? Context.add(context, SpiceDbService, {
 							spice: failingReadsAbout(spice, objectType),
@@ -207,10 +205,11 @@ describe("SpiceDB unavailable", () => {
 	);
 
 	test(
-		"a token SpiceDB rejects stays a server error",
+		"a token SpiceDB rejects stays a defect, not 503",
 		async () => {
 			const { owner, asset, failingAbout } = await setup();
 
+			// In process, a defect reaches the caller as it is.
 			expect(
 				await answer(
 					procedures.asset.find(
@@ -220,7 +219,7 @@ describe("SpiceDB unavailable", () => {
 						await failingAbout(owner, undefined, "not-a-zed-token"),
 					),
 				),
-			).toBe("INTERNAL_SERVER_ERROR undefined");
+			).toBe("SpiceDbError");
 		},
 		TIMEOUT,
 	);

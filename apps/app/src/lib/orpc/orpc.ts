@@ -6,7 +6,10 @@ import type { RouterUtils } from "@orpc/tanstack-query";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import { createORPCContext } from "@/lib/orpc/implementation/context";
-import { logFailedProcedure } from "@/lib/orpc/implementation/interceptors";
+import {
+	defectsAsInternalErrors,
+	logFailedProcedure,
+} from "@/lib/orpc/implementation/interceptors";
 import { queryUtils } from "./query-utils";
 import { router } from "./router";
 
@@ -20,6 +23,7 @@ const getORPCClient = createIsomorphicFn()
 					reqHeaders: getRequestHeaders(),
 				}),
 			interceptors: [
+				defectsAsInternalErrors,
 				onError(logFailedProcedure),
 			],
 		}),

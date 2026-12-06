@@ -1,74 +1,28 @@
-import type { AiError } from "@orcai/ai";
-import type { PgBossError } from "@orcai/pg-boss";
-import type { ProcessError } from "@orcai/process";
-import type { QdrantError } from "@orcai/qdrant";
-import type {
-	QuotaDeniedError,
-	QuotaUnavailableError,
-	QuotaWriteFailedError,
-} from "@orcai/quota";
-import type { S3Error } from "@orcai/s3/server";
 import type {
 	AnyErrorParams,
 	ErrorReason,
 	ErrorReasonProps,
+	ErrorReasonWithParams,
 	NotFoundEntity,
 } from "@orcai/schema";
-import type { SpiceDbError } from "@orcai/spice-db";
-import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import * as Data from "effect/Data";
-import type { SqlError } from "effect/sql";
-
-export const ErrorTags = {
-	// Resource errors
-	NOT_FOUND: "NotFoundError",
-	CONFLICT: "ConflictError",
-
-	// Auth errors
-	AUTHZ: "AuthzError",
-	UNAUTHORIZED: "UnauthorizedError",
-	FORBIDDEN: "ForbiddenError",
-
-	BAD_REQUEST: "BadRequestError",
-
-	// Temporarily unavailable, the client may retry
-	UNAVAILABLE: "UnavailableError",
-
-	// AI errors
-	AI: "AiError",
-	QUOTA_DENIED: "QuotaDeniedError",
-	QUOTA_UNAVAILABLE: "QuotaUnavailableError",
-	QUOTA_WRITE_FAILED: "QuotaWriteFailedError",
-
-	// Infrastructure errors
-	PG_BOSS: "PgBossError",
-	SPICE_DB: "SpiceDbError",
-	S3: "S3Error",
-	QDRANT: "QdrantError",
-	PROCESS: "ProcessError",
-	DRIZZLE_QUERY: "EffectDrizzleQueryError",
-	SQL: "SqlError",
-
-	// Catch-all for unexpected errors
-	INTERNAL: "InternalError",
-} as const;
 
 // Resource and auth errors
-// Define concrete classes so `AppError` union is exhaustive at the type level.
 // `message` is for logs only; the client receives `reason` and `params`.
 
-export class NotFoundError extends Data.TaggedError(ErrorTags.NOT_FOUND)<{
-	readonly reason?: ErrorReason;
+// Neither carries params, so only reasons without params fit.
+type ReasonWithoutParams = Exclude<ErrorReason, ErrorReasonWithParams>;
+
+export class NotFoundError extends Data.TaggedError("NotFoundError")<{
+	readonly reason?: ReasonWithoutParams;
 	readonly entity?: NotFoundEntity;
 	readonly id?: string;
 	readonly message?: string;
 	readonly cause?: unknown;
 }> {}
 
-export class UnauthorizedError extends Data.TaggedError(
-	ErrorTags.UNAUTHORIZED,
-)<{
-	readonly reason?: ErrorReason;
+export class UnauthorizedError extends Data.TaggedError("UnauthorizedError")<{
+	readonly reason?: ReasonWithoutParams;
 	readonly message?: string;
 	readonly cause?: unknown;
 }> {}
@@ -91,7 +45,7 @@ type ConflictProps = {
 	readonly cause?: unknown;
 };
 
-class ConflictErrorClass extends Data.TaggedError(ErrorTags.CONFLICT)<
+class ConflictErrorClass extends Data.TaggedError("ConflictError")<
 	ConflictProps & ReasonCarrier
 > {}
 
@@ -113,7 +67,7 @@ type ForbiddenProps = {
 	readonly cause?: unknown;
 };
 
-class ForbiddenErrorClass extends Data.TaggedError(ErrorTags.FORBIDDEN)<
+class ForbiddenErrorClass extends Data.TaggedError("ForbiddenError")<
 	ForbiddenProps & ReasonCarrier
 > {}
 
@@ -128,7 +82,7 @@ type BadRequestProps = {
 	readonly cause?: unknown;
 };
 
-class BadRequestErrorClass extends Data.TaggedError(ErrorTags.BAD_REQUEST)<
+class BadRequestErrorClass extends Data.TaggedError("BadRequestError")<
 	BadRequestProps & ReasonCarrier
 > {}
 
@@ -154,7 +108,7 @@ type UnavailableProps = {
 	readonly cause?: unknown;
 };
 
-class UnavailableErrorClass extends Data.TaggedError(ErrorTags.UNAVAILABLE)<
+class UnavailableErrorClass extends Data.TaggedError("UnavailableError")<
 	UnavailableProps & ReasonCarrier
 > {}
 
@@ -164,33 +118,12 @@ export const UnavailableError = UnavailableErrorClass as ReasonedConstructor<
 	UnavailableProps
 >;
 
-export class AuthzError extends Data.TaggedError(ErrorTags.AUTHZ)<{
+export class AuthzError extends Data.TaggedError("AuthzError")<{
 	reason: "outbox_enqueue_failed" | "projection_failed";
 	cause: unknown;
 }> {}
 
-export class InternalError extends Data.TaggedError(ErrorTags.INTERNAL)<{
+export class InternalError extends Data.TaggedError("InternalError")<{
 	readonly operation: string;
 	readonly cause: unknown;
 }> {}
-
-export type AppError =
-	| SpiceDbError
-	| PgBossError
-	| NotFoundError
-	| ConflictError
-	| UnauthorizedError
-	| ForbiddenError
-	| BadRequestError
-	| UnavailableError
-	| S3Error
-	| QdrantError
-	| ProcessError
-	| EffectDrizzleQueryError
-	| SqlError.SqlError
-	| AiError
-	| QuotaDeniedError
-	| QuotaUnavailableError
-	| QuotaWriteFailedError
-	| AuthzError
-	| InternalError;
