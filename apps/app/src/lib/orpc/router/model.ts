@@ -10,13 +10,13 @@ import {
 	dbSchema,
 	pageOf,
 	type SortExpression,
+	uniqueViolationConstraint,
 } from "@orcai/db";
 import type {
 	ModelCapability,
 	ModelSortKey,
 	UpdateModelInput,
 } from "@orcai/schema";
-import { ORPCError } from "@orpc/server";
 import {
 	and,
 	arrayContains,
@@ -31,9 +31,14 @@ import {
 	sql,
 } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
-import { Procedures } from "@/lib/orpc/implementation/procedures";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import {
+	definedErrorsOnly,
+	Procedures,
+} from "@/lib/orpc/implementation/procedures";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { listingFailed } from "@/lib/orpc/router/helpers/model-listing";
 import { literalSearch } from "@/lib/utils/literal-search";
@@ -125,7 +130,7 @@ const listModels = authed.model.list
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 
 		return {
 			data: data.map((row) =>
@@ -140,7 +145,7 @@ const listModels = authed.model.list
 
 const findModel = authed.model.find
 	.use(requireOrganization("read"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -159,12 +164,13 @@ const findModel = authed.model.find
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 
 		const model = foundModel as typeof dbSchema.model.$inferSelect | undefined;
 
 		if (!model) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "MODEL_NOT_FOUND",
 					message: "Model not found",
@@ -198,7 +204,8 @@ const requireModelProvider = ({
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 
 		if (!provider) {
 			return yield* Effect.fail(
@@ -218,21 +225,54 @@ const requireModelProvider = ({
 		}
 	});
 
+/** The provider already has a model with this provider model ID. */
+const failOnTakenModelId = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+	write.pipe(
+		Effect.catchIf(
+			(error) =>
+				uniqueViolationConstraint(error) ===
+				"provider_model_id_provider_id_unique",
+			(cause) =>
+				Effect.fail(
+					new AppErrors.ConflictError({
+						reason: "ALREADY_EXISTS",
+						message: "The provider already has a model with this ID.",
+						cause,
+					}),
+				),
+		),
+	);
+
 const createModel = authed.model.create
 	.use(requireOrganization("manage_models"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
 		yield* requireModelProvider({
 			organizationId,
 			providerId: input.providerId,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+				]),
+			),
+		);
 
 		const [model] = yield* db
 			.insert(dbSchema.model)
 			.values(mapCreateModelInputToModelInsertValues(input))
-			.returning();
+			.returning()
+			.pipe(
+				failOnTakenModelId,
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"ConflictError",
+					]),
+					Effect.die,
+				),
+			);
 
 		return {
 			data: toModelDto(model),
@@ -241,11 +281,22 @@ const createModel = authed.model.create
 
 const updateModel = authed.model.update
 	.use(requireOrganization("manage_models"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
-		return yield* db.transaction(() =>
-			applyModelUpdate(input, context.auth.session.activeOrganizationId),
-		);
+		return yield* db
+			.transaction(() =>
+				applyModelUpdate(input, context.auth.session.activeOrganizationId),
+			)
+			.pipe(
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"NotFoundError",
+						"BadRequestError",
+						"ConflictError",
+					]),
+					Effect.die,
+				),
+			);
 	});
 
 const applyModelUpdate = (
@@ -315,7 +366,8 @@ const applyModelUpdate = (
 			.update(dbSchema.model)
 			.set(mapUpdateModelInputToModelUpdateValues(input))
 			.where(eq(dbSchema.model.id, input.id))
-			.returning();
+			.returning()
+			.pipe(failOnTakenModelId);
 
 		return {
 			data: toModelDto(model),
@@ -324,7 +376,7 @@ const applyModelUpdate = (
 
 const deleteModel = authed.model.delete
 	.use(requireOrganization("manage_models"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 		const modelIds = input.refs.map((ref) => ref.id);
@@ -334,11 +386,12 @@ const deleteModel = authed.model.delete
 				id: dbSchema.provider.id,
 			})
 			.from(dbSchema.provider)
-			.where(eq(dbSchema.provider.organizationId, organizationId));
+			.where(eq(dbSchema.provider.organizationId, organizationId))
+			.pipe(Effect.orDie);
 
 		const providerIds = providerRows.map((row) => row.id);
 		if (providerIds.length === 0) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "MODEL_NOT_FOUND",
 					message: "One or more models were not found",
@@ -356,10 +409,11 @@ const deleteModel = authed.model.delete
 					inArray(dbSchema.model.id, modelIds),
 					inArray(dbSchema.model.providerId, providerIds),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		if (existingModels.length !== modelIds.length) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "MODEL_NOT_FOUND",
 					message: "One or more models were not found",
@@ -374,7 +428,8 @@ const deleteModel = authed.model.delete
 					inArray(dbSchema.model.id, modelIds),
 					inArray(dbSchema.model.providerId, providerIds),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		return {
 			success: true,
@@ -384,7 +439,7 @@ const deleteModel = authed.model.delete
 
 const discoverModels = authed.model.discover
 	.use(requireOrganization("manage_models"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		const procedures = yield* Procedures;
@@ -397,21 +452,11 @@ const discoverModels = authed.model.discover
 					context,
 				},
 			)
-			.pipe(
-				Effect.mapError((cause) =>
-					cause instanceof ORPCError && cause.code === "NOT_FOUND"
-						? new AppErrors.NotFoundError({
-								reason: "PROVIDER_NOT_FOUND",
-								message: "Failed to find provider",
-								cause,
-							})
-						: cause,
-				),
-			);
+			.pipe(definedErrorsOnly);
 
 		const { kind } = provider;
 		if (!isModelProviderKind(kind)) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: "PROVIDER_PURPOSE_MISMATCH",
 					message: "A search provider has no models.",
@@ -419,12 +464,16 @@ const discoverModels = authed.model.discover
 			);
 		}
 
-		const apiKey = yield* providerApiKey(provider.id);
+		const apiKey = yield* providerApiKey(provider.id).pipe(Effect.orDie);
 		const discovered = yield* listProviderModels(kind, {
 			apiKey,
 			endpoint: provider.endpoint,
 		}).pipe(
-			Effect.mapError(listingFailed("Failed to fetch models from provider")),
+			Effect.catch((error) =>
+				declaredErrors(errors).BadRequestError(
+					listingFailed("Failed to fetch models from provider")(error),
+				),
+			),
 		);
 
 		const modelsToInsert = discovered.map((model) => ({
@@ -456,7 +505,8 @@ const discoverModels = authed.model.discover
 							// Postgres leaves xmax at 0 on a row the statement inserted.
 							inserted: sql<boolean>`xmax = 0`,
 							capabilities,
-						});
+						})
+						.pipe(Effect.orDie);
 
 		const foundCount = modelsToInsert.length;
 		const addedModels = writtenModels.filter(({ inserted }) => inserted);

@@ -2,14 +2,25 @@ import { DB, dbSchema } from "@orcai/db";
 import { openQuotaPeriod, resolveQuotaPool } from "@orcai/quota";
 import { and, eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
+import {
+	type DeclaredErrorConstructors,
+	declaredErrors,
+} from "@/lib/orpc/implementation/declared-errors";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { usedShareOf } from "@/lib/quota/quota-share";
 
+/** A quota the server cannot read answers 503 QUOTA_CHECK_FAILED. */
+const quotaUnreadable = (errors: DeclaredErrorConstructors) =>
+	Struct.pick(declaredErrors(errors), [
+		"QuotaUnavailableError",
+	]);
+
 const quotaStatus = authed.quota.status
 	.use(requireOrganization("read"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const [model] = yield* (yield* DB)
 			.select({
@@ -27,9 +38,10 @@ const quotaStatus = authed.quota.status
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 		if (!model) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "MODEL_NOT_FOUND",
 					message: "Model not found for this provider",
@@ -42,7 +54,7 @@ const quotaStatus = authed.quota.status
 			userId: context.auth.user.id,
 			providerId: input.providerId,
 			modelId: input.modelId,
-		});
+		}).pipe(Effect.catchTags(quotaUnreadable(errors), Effect.die));
 
 		if (!winningPool) {
 			return {
@@ -55,7 +67,7 @@ const quotaStatus = authed.quota.status
 		// Read after a reset, the status opens the new period.
 		const { period, ledger } = yield* openQuotaPeriod({
 			quotaPoolId: winningPool.pool.id,
-		});
+		}).pipe(Effect.catchTags(quotaUnreadable(errors), Effect.die));
 		return {
 			data: {
 				available: true,

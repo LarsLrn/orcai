@@ -1,11 +1,16 @@
 import { DB } from "@orcai/db";
 import { streamToEventIterator } from "@orpc/client";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { DrizzleReplyStore } from "@/lib/ai/turn/drizzle-reply-store";
 import { continueTurn, keepUploads, startTurn } from "@/lib/ai/turn/turn";
 import { ownUploads } from "@/lib/assets/own-uploads";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { readRevision, recordZedToken } from "@/lib/authz/zed-token";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
+import { definedErrorsOnly } from "@/lib/orpc/implementation/procedures";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { requireEntityPermission } from "@/lib/orpc/middlewares/permission";
 
@@ -16,7 +21,7 @@ const requireChatEdit = requireEntityPermission("chat", "edit", {
 const aiChat = authed.ai.chat
 	.use(requireOrganization())
 	.use(requireChatEdit)
-	.effect(function* ({ input, context, signal }) {
+	.effect(function* ({ input, context, signal, errors }) {
 		const stream = yield* startTurn({
 			chatId: input.chatId,
 			message: input.message,
@@ -30,7 +35,22 @@ const aiChat = authed.ai.chat
 			context,
 			zedToken: input.zedToken,
 			stop: signal,
-		}).pipe(Effect.provide(DrizzleReplyStore));
+		}).pipe(
+			Effect.provide(DrizzleReplyStore),
+			withPermissionsUnavailable,
+			// The procedures a turn calls already failed with declared errors.
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+					"BadRequestError",
+					"ForbiddenError",
+					"UnavailableError",
+					"QuotaDeniedError",
+					"QuotaUnavailableError",
+				]),
+			),
+			definedErrorsOnly,
+		);
 
 		return streamToEventIterator(stream);
 	});
@@ -38,7 +58,7 @@ const aiChat = authed.ai.chat
 const aiContinue = authed.ai.continue
 	.use(requireOrganization())
 	.use(requireChatEdit)
-	.effect(function* ({ input, context, signal }) {
+	.effect(function* ({ input, context, signal, errors }) {
 		const stream = yield* continueTurn({
 			chatId: input.chatId,
 			replyId: input.messageId,
@@ -55,7 +75,21 @@ const aiContinue = authed.ai.continue
 			context,
 			zedToken: input.zedToken,
 			stop: signal,
-		}).pipe(Effect.provide(DrizzleReplyStore));
+		}).pipe(
+			Effect.provide(DrizzleReplyStore),
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+					"BadRequestError",
+					"ConflictError",
+					"UnavailableError",
+					"QuotaDeniedError",
+					"QuotaUnavailableError",
+				]),
+			),
+			definedErrorsOnly,
+		);
 
 		return streamToEventIterator(stream);
 	});
@@ -63,13 +97,13 @@ const aiContinue = authed.ai.continue
 const aiKeepUploads = authed.ai.keepUploads
 	.use(requireOrganization())
 	.use(requireChatEdit)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const assets = yield* ownUploads(input.assetIds, {
 			userId: context.auth.user.id,
 			organizationId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 		const data = yield* keepUploads({
 			chatId: input.chatId,
 			organizationId,
@@ -83,7 +117,19 @@ const aiKeepUploads = authed.ai.keepUploads
 				assets,
 				zedToken: input.zedToken,
 			},
-		}).pipe(Effect.provide(DrizzleReplyStore));
+		}).pipe(
+			Effect.provide(DrizzleReplyStore),
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+					"BadRequestError",
+					"ConflictError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			data,
@@ -102,15 +148,17 @@ const aiRecordTurnWrites = authed.ai.recordTurnWrites
 	)
 	.effect(function* ({ input }) {
 		const db = yield* DB;
-		const reply = yield* db.query.chatMessage.findFirst({
-			columns: {
-				metadata: true,
-			},
-			where: {
-				id: input.messageId,
-				chatId: input.chatId,
-			},
-		});
+		const reply = yield* db.query.chatMessage
+			.findFirst({
+				columns: {
+					metadata: true,
+				},
+				where: {
+					id: input.messageId,
+					chatId: input.chatId,
+				},
+			})
+			.pipe(Effect.orDie);
 		yield* recordZedToken(reply?.metadata?.zedToken);
 
 		return {

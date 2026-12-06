@@ -15,6 +15,7 @@ import {
 import type { QuotaPoolSortKey, QuotaUsageEventSortKey } from "@orcai/schema";
 import { and, asc, desc, eq, ilike, isNull } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import {
 	memberMatching,
 	usageIdentities,
@@ -23,35 +24,57 @@ import { readRevision } from "@/lib/authz/zed-token";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { groupMemberCount } from "@/lib/groups/group-lifecycle";
 import { authed } from "@/lib/orpc/implementation/authed";
+import {
+	type DeclaredErrorConstructors,
+	declaredErrors,
+} from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { literalSearch } from "@/lib/utils/literal-search";
 
+const quotaPoolNotFound = () =>
+	new AppErrors.NotFoundError({
+		reason: "QUOTA_POOL_NOT_FOUND",
+		message: "Quota pool not found",
+	});
+
 const quotaPoolWriteError = (
+	errors: DeclaredErrorConstructors,
 	status: Exclude<WriteQuotaPoolResult["status"], "ok">,
 ) => {
+	const declared = declaredErrors(errors);
 	switch (status) {
 		case "pool_not_found":
-			return new AppErrors.NotFoundError({
-				reason: "QUOTA_POOL_NOT_FOUND",
-				message: "Quota pool not found",
-			});
+			return declared.NotFoundError(quotaPoolNotFound());
 		case "provider_not_found":
-			return new AppErrors.BadRequestError({
-				reason: "PROVIDER_NOT_FOUND",
-				message: "Provider not found in active organization",
-			});
+			return declared.BadRequestError(
+				new AppErrors.BadRequestError({
+					reason: "PROVIDER_NOT_FOUND",
+					message: "Provider not found in active organization",
+				}),
+			);
 		case "model_invalid":
-			return new AppErrors.BadRequestError({
-				reason: "MODEL_PROVIDER_MISMATCH",
-				message: "Model does not belong to the pool provider",
-			});
+			return declared.BadRequestError(
+				new AppErrors.BadRequestError({
+					reason: "MODEL_PROVIDER_MISMATCH",
+					message: "Model does not belong to the pool provider",
+				}),
+			);
 		case "groups_invalid":
-			return new AppErrors.BadRequestError({
-				reason: "QUOTA_GROUPS_INVALID",
-				message: "One or more group assignments are invalid",
-			});
+			return declared.BadRequestError(
+				new AppErrors.BadRequestError({
+					reason: "QUOTA_GROUPS_INVALID",
+					message: "One or more group assignments are invalid",
+				}),
+			);
 	}
 };
+
+/** A quota pool change the server could not write answers 503 QUOTA_CHECK_FAILED; the rest dies. */
+const quotaPoolWriteFailed = (errors: DeclaredErrorConstructors) =>
+	Struct.pick(declaredErrors(errors), [
+		"QuotaWriteFailedError",
+	]);
 
 const getCurrentPeriodAndLedger = (params: { quotaPoolId: QuotaPoolId }) =>
 	Effect.gen(function* () {
@@ -103,7 +126,7 @@ const getCurrentPeriodAndLedger = (params: { quotaPoolId: QuotaPoolId }) =>
 			period,
 			ledger: ledger ?? null,
 		};
-	});
+	}).pipe(Effect.orDie);
 
 const listQuotaPools = authed.quotaPool.list
 	.use(requireOrganization("manage_quota_pools"))
@@ -160,7 +183,7 @@ const listQuotaPools = authed.quotaPool.list
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 
 		const data = yield* Effect.forEach(
 			rows,
@@ -190,7 +213,7 @@ const listQuotaPools = authed.quotaPool.list
 
 const findQuotaPool = authed.quotaPool.find
 	.use(requireOrganization("manage_quota_pools"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -210,15 +233,11 @@ const findQuotaPool = authed.quotaPool.find
 					eq(dbSchema.quotaPool.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 
 		if (!row) {
-			return yield* Effect.fail(
-				new AppErrors.NotFoundError({
-					reason: "QUOTA_POOL_NOT_FOUND",
-					message: "Quota pool not found",
-				}),
-			);
+			return yield* declaredErrors(errors).NotFoundError(quotaPoolNotFound());
 		}
 
 		const [state, assignments] = yield* Effect.all(
@@ -254,7 +273,8 @@ const findQuotaPool = authed.quotaPool.find
 							isNull(dbSchema.group.deletedAt),
 						),
 					)
-					.orderBy(asc(dbSchema.group.name), asc(dbSchema.group.id)),
+					.orderBy(asc(dbSchema.group.name), asc(dbSchema.group.id))
+					.pipe(Effect.orDie),
 			],
 			{
 				concurrency: "unbounded",
@@ -274,7 +294,7 @@ const findQuotaPool = authed.quotaPool.find
 
 const listQuotaUsageEvents = authed.quotaPool.listEvents
 	.use(requireOrganization("manage_quota_pools"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 		const event = dbSchema.quotaUsageEvent;
@@ -333,7 +353,7 @@ const listQuotaUsageEvents = authed.quotaPool.listEvents
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 
 		const identities = yield* usageIdentities({
 			organizationId,
@@ -343,7 +363,7 @@ const listQuotaUsageEvents = authed.quotaPool.listEvents
 			},
 			userIds: rows.map(({ userId }) => userId),
 			botIds: rows.map(({ botId }) => botId),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data: rows.map(({ userId, botId, ...row }) => ({
@@ -357,7 +377,7 @@ const listQuotaUsageEvents = authed.quotaPool.listEvents
 
 const createQuotaPool = authed.quotaPool.create
 	.use(requireOrganization("manage_quota_pools"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const created = yield* createQuotaPoolCommand({
 			organizationId,
@@ -372,10 +392,10 @@ const createQuotaPool = authed.quotaPool.create
 			isActive: input.isActive,
 			createdByUserId: context.auth.user.id,
 			groupIds: input.groupIds,
-		});
+		}).pipe(Effect.catchTags(quotaPoolWriteFailed(errors), Effect.die));
 
 		if (created.status !== "ok") {
-			return yield* Effect.fail(quotaPoolWriteError(created.status));
+			return yield* quotaPoolWriteError(errors, created.status);
 		}
 
 		return {
@@ -385,16 +405,16 @@ const createQuotaPool = authed.quotaPool.create
 
 const updateQuotaPool = authed.quotaPool.update
 	.use(requireOrganization("manage_quota_pools"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const updated = yield* updateQuotaPoolCommand({
 			organizationId,
 			actorUserId: context.auth.user.id,
 			...input,
-		});
+		}).pipe(Effect.catchTags(quotaPoolWriteFailed(errors), Effect.die));
 
 		if (updated.status !== "ok") {
-			return yield* Effect.fail(quotaPoolWriteError(updated.status));
+			return yield* quotaPoolWriteError(errors, updated.status);
 		}
 
 		return {
@@ -404,21 +424,16 @@ const updateQuotaPool = authed.quotaPool.update
 
 const deactivateQuotaPool = authed.quotaPool.deactivate
 	.use(requireOrganization("manage_quota_pools"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const deactivated = yield* deactivateQuotaPoolCommand({
 			organizationId,
 			actorUserId: context.auth.user.id,
 			id: input.id,
-		});
+		}).pipe(Effect.catchTags(quotaPoolWriteFailed(errors), Effect.die));
 
 		if (deactivated.status !== "ok") {
-			return yield* Effect.fail(
-				new AppErrors.NotFoundError({
-					reason: "QUOTA_POOL_NOT_FOUND",
-					message: "Quota pool not found",
-				}),
-			);
+			return yield* declaredErrors(errors).NotFoundError(quotaPoolNotFound());
 		}
 
 		return {

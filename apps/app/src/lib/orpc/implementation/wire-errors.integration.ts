@@ -8,10 +8,12 @@ import {
 	QuotaWriteFailedError,
 } from "@orcai/quota";
 import { SpiceDbService } from "@orcai/spice-db";
+import { headZedToken } from "@orcai/spice-db/testing";
 import { rejection } from "@orcai/testing";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { call, implement, ORPCError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
+import { eq } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
@@ -19,7 +21,10 @@ import { SqlError } from "effect/sql";
 import { z } from "zod/v4";
 import { toolErrorText } from "@/lib/ai/tools/tool-error";
 import * as AppErrors from "@/lib/effect/utils/errors";
-import { Procedures } from "@/lib/orpc/implementation/procedures";
+import {
+	definedErrorsOnly,
+	Procedures,
+} from "@/lib/orpc/implementation/procedures";
 import { router } from "@/lib/orpc/router";
 import {
 	type Actor,
@@ -61,6 +66,7 @@ const scriptedContract = {
 	notFoundEntity: base.input(z.object({})),
 	conflictParams: base.input(z.object({})),
 	uniqueViolation: base.input(z.object({})),
+	nestedUndeclared: base.input(z.object({})),
 };
 
 const scripted = implement(scriptedContract).$context<ORPCContext>();
@@ -134,6 +140,19 @@ const scriptedRouter = {
 				}),
 			}),
 		);
+	}),
+	// A nested call whose own input validation fails, an error no procedure declares.
+	nestedUndeclared: scripted.nestedUndeclared.effect(function* ({ context }) {
+		return yield* (yield* Procedures).group
+			.find(
+				{
+					id: "not-a-uuid" as never,
+				},
+				{
+					context,
+				},
+			)
+			.pipe(definedErrorsOnly);
 	}),
 };
 
@@ -1394,3 +1413,509 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 		TIMEOUT,
 	);
 });
+
+/** Services whose database cannot open a transaction. */
+const transactionsFail = (services: Services) =>
+	Context.add(
+		services,
+		DB,
+		new Proxy(Context.get(services, DB), {
+			get: (target, key, receiver) =>
+				key === "transaction"
+					? () =>
+							Effect.fail(
+								new SqlError.SqlError({
+									reason: new SqlError.ConnectionError({
+										message: "connection refused",
+										cause: new Error("connection refused"),
+									}),
+								}),
+							)
+					: Reflect.get(target, key, receiver),
+		}),
+	);
+
+/** Services whose SpiceDB answers every check but those about assets. */
+const assetChecksUnreachable = (services: Services) => {
+	const { spice } = Context.get(services, SpiceDbService);
+	return Context.add(services, SpiceDbService, {
+		spice: new Proxy(spice, {
+			get: (target, key, receiver) =>
+				key === "checkBulkPermissions"
+					? (request: v1.CheckBulkPermissionsRequest) =>
+							request.items.some(
+								(item) => item.resource?.objectType === "asset",
+							)
+								? unreachable.checkBulkPermissions(request)
+								: target.checkBulkPermissions(request)
+					: Reflect.get(target, key, receiver),
+		}),
+	});
+};
+
+describe.each([
+	"rpc",
+	"openapi",
+] as const)(
+	"a failed model, quota, storage or AI procedure over %s",
+	(transport) => {
+		/** What a client receives for a domain error the server expected. */
+		const expected = (
+			status: number,
+			code: string,
+			message: string,
+			data: object,
+		) => ({
+			status,
+			error: {
+				defined: true,
+				code,
+				message,
+				data,
+			},
+			logged: [
+				"Info ORPC procedure failed",
+			],
+		});
+
+		test(
+			"model and quota handlers answer their domain errors with reason and data",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const context = await contextOf(admin);
+				const { data: provider } = await run(
+					procedures.provider.create(
+						{
+							name: `Wire ${crypto.randomUUID()}`,
+							description: "Created by the wire test.",
+							kind: "openai-compatible",
+							endpoint: "http://127.0.0.1:1/v1",
+							apiKey: "wire-key",
+							meteringMode: "tokens",
+							enabled: true,
+						},
+						{
+							context,
+						},
+					),
+				);
+				const model = {
+					providerId: provider.id,
+					providerModelId: "wire-model",
+					name: "Wire model",
+					description: "",
+					isDeprecated: false,
+					capabilities: [
+						"text" as const,
+					],
+				};
+				await run(
+					procedures.model.create(model, {
+						context,
+					}),
+				);
+				const missing = crypto.randomUUID();
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "model/create",
+							openapi: {
+								method: "POST",
+								path: "/models",
+							},
+							input: model,
+						},
+						context,
+					),
+				).toEqual(
+					expected(409, "CONFLICT", "Conflict.", {
+						reason: "ALREADY_EXISTS",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "model/discover",
+							openapi: {
+								method: "POST",
+								path: `/models/${missing}/discover`,
+							},
+							input: {
+								providerId: missing,
+							},
+						},
+						context,
+					),
+				).toEqual(
+					expected(404, "NOT_FOUND", "Resource not found.", {
+						reason: "PROVIDER_NOT_FOUND",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "quota/status",
+							openapi: {
+								method: "GET",
+								path: `/quota/status?providerId=${provider.id}&modelId=${missing}`,
+							},
+							input: {
+								providerId: provider.id,
+								modelId: missing,
+							},
+						},
+						context,
+					),
+				).toEqual(
+					expected(404, "NOT_FOUND", "Resource not found.", {
+						reason: "MODEL_NOT_FOUND",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "quotaPool/create",
+							openapi: {
+								method: "POST",
+								path: "/quota-pools",
+							},
+							input: {
+								name: `Wire pool ${crypto.randomUUID()}`,
+								providerId: missing,
+								periodType: "monthly",
+								budgetAmount: 10,
+								groupIds: [
+									crypto.randomUUID(),
+								],
+							},
+						},
+						context,
+					),
+				).toEqual(
+					expected(400, "BAD_REQUEST", "Bad request.", {
+						reason: "PROVIDER_NOT_FOUND",
+					}),
+				);
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"storage and AI turn handlers answer their domain errors with reason and data",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const context = await contextOf(admin);
+				const { data: chat } = await run(
+					procedures.assistant.create(
+						{},
+						{
+							context,
+						},
+					),
+				);
+				const picture = {
+					name: "me.webp",
+					size: 1_024,
+					type: "image/webp",
+				};
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "storage/createUploadUrls",
+							openapi: {
+								method: "POST",
+								path: "/files/upload",
+							},
+							input: {
+								route: "profileImage",
+								files: [
+									picture,
+									picture,
+								],
+							},
+						},
+						context,
+					),
+				).toEqual(
+					expected(400, "BAD_REQUEST", "Bad request.", {
+						reason: "UPLOAD_TOO_MANY_FILES",
+						params: {
+							maxFiles: 1,
+						},
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "ai/chat",
+							openapi: {
+								method: "POST",
+								path: "/ai",
+							},
+							input: {
+								chatId: chat.id,
+								message: {
+									id: crypto.randomUUID(),
+									role: "user",
+									parts: [
+										{
+											type: "text",
+											text: "Hello",
+										},
+									],
+								},
+							},
+						},
+						await contextOf(admin, {
+							zedToken: await run(headZedToken),
+						}),
+					),
+				).toEqual(
+					expected(400, "BAD_REQUEST", "Bad request.", {
+						reason: "ASSISTANT_MODEL_NOT_CONFIGURED",
+					}),
+				);
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"a nested call's undeclared error reaches the client with its own code",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const context = await contextOf(admin);
+				const answered = {
+					status: 400,
+					error: {
+						defined: false,
+						code: "INPUT_VALIDATION_FAILED",
+						message: "✖ Invalid UUID\n  → at id",
+						data: {
+							formErrors: [],
+							fieldErrors: {
+								id: [
+									"Invalid UUID",
+								],
+							},
+						},
+					},
+					logged: [
+						"Info ORPC procedure failed",
+					],
+				};
+
+				expect(
+					await answer(transport, scriptedCall("nestedUndeclared"), context),
+				).toEqual(answered);
+				logged.length = 0;
+				// Without the mapping half of the wrap, as oRPC throws a defect.
+				expect(
+					await answer(transport, scriptedCall("nestedUndeclared"), {
+						...context,
+						"effect/wrap": undefined,
+					}),
+				).toEqual(answered);
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"the AI handler answers a quota denial 400, the quota pool handler a quota it cannot write 503",
+			async () => {
+				const { contextOf, organizationId, admin } = await setup();
+				const context = await contextOf(admin);
+				const { data: provider } = await run(
+					procedures.provider.create(
+						{
+							name: `Wire ${crypto.randomUUID()}`,
+							description: "Created by the wire test.",
+							kind: "openai-compatible",
+							endpoint: "http://127.0.0.1:1/v1",
+							apiKey: "wire-key",
+							meteringMode: "tokens",
+							enabled: true,
+						},
+						{
+							context,
+						},
+					),
+				);
+				const { data: model } = await run(
+					procedures.model.create(
+						{
+							providerId: provider.id,
+							providerModelId: "wire-model",
+							name: "Wire model",
+							description: "",
+							isDeprecated: false,
+							capabilities: [
+								"text",
+								"tool-calling",
+							],
+						},
+						{
+							context,
+						},
+					),
+				);
+				// No quota pool covers the model.
+				await run(
+					Effect.gen(function* () {
+						yield* (yield* DB)
+							.update(dbSchema.organization)
+							.set({
+								assistantModelId: model.id,
+							})
+							.where(eq(dbSchema.organization.id, organizationId));
+					}),
+				);
+				const { data: chat } = await run(
+					procedures.assistant.create(
+						{},
+						{
+							context,
+						},
+					),
+				);
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "ai/chat",
+							openapi: {
+								method: "POST",
+								path: "/ai",
+							},
+							input: {
+								chatId: chat.id,
+								message: {
+									id: crypto.randomUUID(),
+									role: "user",
+									parts: [
+										{
+											type: "text",
+											text: "Hello",
+										},
+									],
+								},
+							},
+						},
+						await contextOf(admin, {
+							zedToken: await run(headZedToken),
+						}),
+					),
+				).toEqual(
+					expected(400, "BAD_REQUEST", "Bad request.", {
+						reason: "QUOTA_POOL_UNAVAILABLE",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "quotaPool/create",
+							openapi: {
+								method: "POST",
+								path: "/quota-pools",
+							},
+							input: {
+								name: `Wire pool ${crypto.randomUUID()}`,
+								providerId: provider.id,
+								periodType: "monthly",
+								budgetAmount: 10,
+								groupIds: [
+									crypto.randomUUID(),
+								],
+							},
+						},
+						await contextOf(admin, {
+							services: transactionsFail,
+						}),
+					),
+				).toEqual({
+					status: 503,
+					error: {
+						defined: true,
+						code: "SERVICE_UNAVAILABLE",
+						message: "Service unavailable.",
+						data: {
+							reason: "QUOTA_CHECK_FAILED",
+						},
+					},
+					logged: [
+						"Error ORPC procedure failed",
+					],
+				});
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"a permission read in the AI handler answers 503 PERMISSIONS_UNAVAILABLE",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const { data: chat } = await run(
+					procedures.assistant.create(
+						{},
+						{
+							context: await contextOf(admin),
+						},
+					),
+				);
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "ai/keepUploads",
+							openapi: {
+								method: "PUT",
+								path: "/ai/uploads",
+							},
+							input: {
+								chatId: chat.id,
+								messageId: crypto.randomUUID(),
+								toolCallId: "call-1",
+								assetIds: [
+									crypto.randomUUID(),
+								],
+							},
+						},
+						await contextOf(admin, {
+							zedToken: await run(headZedToken),
+							services: assetChecksUnreachable,
+						}),
+					),
+				).toEqual({
+					status: 503,
+					error: {
+						defined: true,
+						code: "SERVICE_UNAVAILABLE",
+						message: "Service unavailable.",
+						data: {
+							reason: "PERMISSIONS_UNAVAILABLE",
+						},
+					},
+					logged: [
+						"Error ORPC procedure failed",
+					],
+				});
+			},
+			TIMEOUT,
+		);
+	},
+);

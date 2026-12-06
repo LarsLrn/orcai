@@ -25,16 +25,18 @@ import { v4 as uuidv4 } from "uuid";
 import { downloadName } from "@/lib/assets/download-name";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireEntityAccess } from "@/lib/orpc/middlewares/permission";
 
 const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 	input,
 	context,
+	errors,
 }) {
 	const uploadRoute = UPLOAD_ROUTES[input.route];
 
 	if (input.files.length > uploadRoute.maxFiles) {
-		return yield* Effect.fail(
+		return yield* declaredErrors(errors).BadRequestError(
 			new AppErrors.BadRequestError({
 				reason: "UPLOAD_TOO_MANY_FILES",
 				params: {
@@ -51,7 +53,11 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 				file,
 				fileType,
 			})),
-			Effect.mapError(AppErrors.uploadRefused),
+			Effect.catch((rejected) =>
+				declaredErrors(errors).BadRequestError(
+					AppErrors.uploadRefused(rejected),
+				),
+			),
 		),
 	);
 
@@ -61,7 +67,7 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 		route: input.route,
 	});
 
-	yield* ensureBuckets;
+	yield* ensureBuckets.pipe(Effect.orDie);
 
 	const presignedUrls = yield* Effect.forEach(
 		files,
@@ -96,6 +102,7 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 						contentLength: file.size,
 						expiresIn: uploadRoute.signedUrlExpiresIn,
 					}).pipe(
+						Effect.orDie,
 						Effect.map((url) => ({
 							mode: "single" as const,
 							signedUrl: url,
@@ -118,7 +125,7 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 				const totalParts = Math.ceil(file.size / partSize);
 
 				if (totalParts > 10_000) {
-					return yield* Effect.fail(
+					return yield* declaredErrors(errors).BadRequestError(
 						new AppErrors.BadRequestError({
 							reason: "UPLOAD_FILE_TOO_LARGE",
 							params: {
@@ -134,14 +141,14 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 					key: filePath,
 					contentType: file.type,
 					metadata: objectMetadata,
-				});
+				}).pipe(Effect.orDie);
 
 				const uploadId = multipartUpload.UploadId
 					? normalizeUploadId(multipartUpload.UploadId)
 					: undefined;
 
 				if (!uploadId) {
-					return yield* Effect.fail(
+					return yield* declaredErrors(errors).BadRequestError(
 						new AppErrors.BadRequestError({
 							reason: "UPLOAD_INIT_FAILED",
 							message: "Failed to initialize multipart upload. Please retry.",
@@ -168,7 +175,7 @@ const createUploadUrls = authed.storage.createUploadUrls.effect(function* ({
 								partNumber,
 								contentLength: size,
 								expiresIn: multipartConfig.partSignedUrlExpiresIn,
-							});
+							}).pipe(Effect.orDie);
 
 							return {
 								signedUrl,
@@ -216,7 +223,7 @@ const createDownloadUrl = authed.storage.createDownloadUrl
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		const db = yield* DB;
 		const expiry = 60 * 60;
 		const asset = yield* db.query.asset
@@ -234,19 +241,15 @@ const createDownloadUrl = authed.storage.createDownloadUrl
 					fileName: true,
 				},
 			})
-			.pipe(
-				Effect.flatMap((row) =>
-					Effect.fromNullishOr(row).pipe(
-						Effect.mapError(
-							() =>
-								new AppErrors.NotFoundError({
-									reason: "ASSET_NOT_FOUND",
-									message: "Asset not found",
-								}),
-						),
-					),
-				),
+			.pipe(Effect.orDie);
+		if (!asset) {
+			return yield* declaredErrors(errors).NotFoundError(
+				new AppErrors.NotFoundError({
+					reason: "ASSET_NOT_FOUND",
+					message: "Asset not found",
+				}),
 			);
+		}
 		const filePath = (() => {
 			if (!input.objectKey) {
 				return assetObjectKey({
@@ -264,7 +267,7 @@ const createDownloadUrl = authed.storage.createDownloadUrl
 		})();
 
 		if (!filePath) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: "UPLOAD_REQUEST_INVALID",
 					message: "Object key must belong to the requested asset.",
@@ -279,6 +282,7 @@ const createDownloadUrl = authed.storage.createDownloadUrl
 			filename:
 				input.attachment && !input.objectKey ? downloadName(asset) : undefined,
 		}).pipe(
+			Effect.orDie,
 			Effect.map((presignedUrl) => ({
 				url: presignedUrl,
 			})),
@@ -286,11 +290,11 @@ const createDownloadUrl = authed.storage.createDownloadUrl
 	});
 
 const completeMultipartUpload = authed.storage.completeMultipartUpload.effect(
-	function* ({ input, context }) {
+	function* ({ input, context, errors }) {
 		const uploadId = normalizeUploadId(input.uploadId);
 
 		if (!uploadId) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: "UPLOAD_REQUEST_INVALID",
 					message: "Multipart upload ID is missing.",
@@ -302,7 +306,13 @@ const completeMultipartUpload = authed.storage.completeMultipartUpload.effect(
 			file: input.file,
 			route: input.route,
 			userId: context.auth.user.id,
-		}).pipe(Effect.mapError(AppErrors.uploadRefused));
+		}).pipe(
+			Effect.catch((rejected) =>
+				declaredErrors(errors).BadRequestError(
+					AppErrors.uploadRefused(rejected),
+				),
+			),
+		);
 
 		const sortedParts = [
 			...input.parts,
@@ -318,7 +328,7 @@ const completeMultipartUpload = authed.storage.completeMultipartUpload.effect(
 			key: validated.stagingKey,
 			uploadId,
 			parts: sortedParts,
-		});
+		}).pipe(Effect.orDie);
 
 		return {
 			ok: true,
@@ -327,11 +337,11 @@ const completeMultipartUpload = authed.storage.completeMultipartUpload.effect(
 );
 
 const abortMultipartUpload = authed.storage.abortMultipartUpload.effect(
-	function* ({ input, context }) {
+	function* ({ input, context, errors }) {
 		const uploadId = normalizeUploadId(input.uploadId);
 
 		if (!uploadId) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: "UPLOAD_REQUEST_INVALID",
 					message: "Multipart upload ID is missing.",
@@ -343,13 +353,19 @@ const abortMultipartUpload = authed.storage.abortMultipartUpload.effect(
 			file: input.file,
 			route: input.route,
 			userId: context.auth.user.id,
-		}).pipe(Effect.mapError(AppErrors.uploadRefused));
+		}).pipe(
+			Effect.catch((rejected) =>
+				declaredErrors(errors).BadRequestError(
+					AppErrors.uploadRefused(rejected),
+				),
+			),
+		);
 
 		yield* sendAbortMultipartUploadCommand({
 			bucket: validated.bucket,
 			key: validated.stagingKey,
 			uploadId,
-		});
+		}).pipe(Effect.orDie);
 
 		return {
 			ok: true,

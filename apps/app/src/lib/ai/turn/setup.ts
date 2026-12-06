@@ -41,7 +41,10 @@ import {
 } from "@/lib/effect/services/config";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import type { ORPCContext } from "@/lib/orpc/implementation/os";
-import { Procedures } from "@/lib/orpc/implementation/procedures";
+import {
+	definedErrorsOnly,
+	Procedures,
+} from "@/lib/orpc/implementation/procedures";
 import { turnLimits } from "../agents/context-window";
 import type { StoredChat } from "./reply-store";
 
@@ -140,14 +143,16 @@ const readModel = ({
 }) =>
 	Effect.gen(function* () {
 		const procedures = yield* Procedures;
-		const { data: model } = yield* procedures.model.find(
-			{
-				id: modelId,
-			},
-			{
-				context,
-			},
-		);
+		const { data: model } = yield* procedures.model
+			.find(
+				{
+					id: modelId,
+				},
+				{
+					context,
+				},
+			)
+			.pipe(definedErrorsOnly);
 
 		if (requestedProviderId && requestedProviderId !== model.providerId) {
 			return yield* badRequest(
@@ -156,14 +161,16 @@ const readModel = ({
 			);
 		}
 
-		const { data: provider } = yield* procedures.provider.find(
-			{
-				id: model.providerId,
-			},
-			{
-				context,
-			},
-		);
+		const { data: provider } = yield* procedures.provider
+			.find(
+				{
+					id: model.providerId,
+				},
+				{
+					context,
+				},
+			)
+			.pipe(definedErrorsOnly);
 
 		return yield* resolveModel(
 			{
@@ -217,24 +224,28 @@ const botSettings = ({
 		const procedures = yield* Procedures;
 		const [{ data: contents }, { data: bot }] = yield* Effect.all(
 			[
-				procedures.bot.findContents(
-					{
-						id: botId,
-						zedToken,
-					},
-					{
-						context,
-					},
-				),
-				procedures.bot.find(
-					{
-						id: botId,
-						zedToken,
-					},
-					{
-						context,
-					},
-				),
+				procedures.bot
+					.findContents(
+						{
+							id: botId,
+							zedToken,
+						},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly),
+				procedures.bot
+					.find(
+						{
+							id: botId,
+							zedToken,
+						},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly),
 			],
 			{
 				concurrency: "unbounded",
@@ -277,15 +288,17 @@ const chatSetup = (chat: StoredChat, requester: TurnRequester) =>
 		const procedures = yield* Procedures;
 		const config = chat.config;
 		const setup = chat.botId
-			? (yield* procedures.botSetup.find(
-					{
-						botId: chat.botId,
-						zedToken,
-					},
-					{
-						context,
-					},
-				)).data.setup
+			? (yield* procedures.botSetup
+					.find(
+						{
+							botId: chat.botId,
+							zedToken,
+						},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly)).data.setup
 			: null;
 		const effective = effectiveModel(config, setup);
 		if (effective.source === "bot-required" && !effective.modelId) {
@@ -301,15 +314,19 @@ const chatSetup = (chat: StoredChat, requester: TurnRequester) =>
 						modelId: effective.modelId,
 						providerId: effective.providerId,
 					}
-				: (yield* procedures.chat.defaultModel(
-						{
-							recommendedModelId:
-								setup?.strength === "recommended" ? setup.model?.id : undefined,
-						},
-						{
-							context,
-						},
-					)).data;
+				: (yield* procedures.chat
+						.defaultModel(
+							{
+								recommendedModelId:
+									setup?.strength === "recommended"
+										? setup.model?.id
+										: undefined,
+							},
+							{
+								context,
+							},
+						)
+						.pipe(definedErrorsOnly)).data;
 		if (!chosen) {
 			return yield* badRequest(
 				"CHAT_MODEL_NOT_CONFIGURED",
@@ -331,15 +348,17 @@ const chatSetup = (chat: StoredChat, requester: TurnRequester) =>
 							zedToken,
 						})
 					: Effect.succeed(undefined),
-				procedures.chatBlock.list(
-					{
-						chatId: chat.id,
-						zedToken,
-					},
-					{
-						context,
-					},
-				),
+				procedures.chatBlock
+					.list(
+						{
+							chatId: chat.id,
+							zedToken,
+						},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly),
 			],
 			{
 				concurrency: "unbounded",
@@ -392,14 +411,16 @@ const chatSetup = (chat: StoredChat, requester: TurnRequester) =>
 const assistantSetup = ({ organizationId, user, context }: TurnRequester) =>
 	Effect.gen(function* () {
 		const procedures = yield* Procedures;
-		const { data: organization } = yield* procedures.organization.find(
-			{
-				id: organizationId,
-			},
-			{
-				context,
-			},
-		);
+		const { data: organization } = yield* procedures.organization
+			.find(
+				{
+					id: organizationId,
+				},
+				{
+					context,
+				},
+			)
+			.pipe(definedErrorsOnly);
 		if (!organization.assistantModelId) {
 			return yield* badRequest(
 				"ASSISTANT_MODEL_NOT_CONFIGURED",
@@ -414,20 +435,24 @@ const assistantSetup = ({ organizationId, user, context }: TurnRequester) =>
 					requestedProviderId: undefined,
 					context,
 				}),
-				procedures.organizationMember.find(
-					{
-						userId: user.id,
-					},
-					{
-						context,
-					},
-				),
-				procedures.authorization.organizationCapabilities(
-					{},
-					{
-						context,
-					},
-				),
+				procedures.organizationMember
+					.find(
+						{
+							userId: user.id,
+						},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly),
+				procedures.authorization
+					.organizationCapabilities(
+						{},
+						{
+							context,
+						},
+					)
+					.pipe(definedErrorsOnly),
 			],
 			{
 				concurrency: "unbounded",

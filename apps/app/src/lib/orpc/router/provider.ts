@@ -16,6 +16,7 @@ import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 
 /** Every column a caller may read; the encrypted API key stays server side. */
@@ -84,12 +85,12 @@ const listProviders = authed.provider.list
 				.where(countWhereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 	});
 
 const findProvider = authed.provider.find
 	.use(requireOrganization("read"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -102,10 +103,11 @@ const findProvider = authed.provider.find
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 
 		if (!provider) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "PROVIDER_NOT_FOUND",
 					message: "Provider not found",
@@ -136,7 +138,7 @@ const findProvider = authed.provider.find
 			{
 				concurrency: "unbounded",
 			},
-		);
+		).pipe(Effect.orDie);
 
 		return {
 			data: {
@@ -155,7 +157,9 @@ const createProvider = authed.provider.create
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
-		const apiKeyEncrypted = yield* encryptApiKey(input.apiKey);
+		const apiKeyEncrypted = yield* encryptApiKey(input.apiKey).pipe(
+			Effect.orDie,
+		);
 
 		const { apiKey: _apiKey, ...inputWithoutApiKey } = input;
 
@@ -167,7 +171,8 @@ const createProvider = authed.provider.create
 				apiKeyEncrypted,
 				createdAt: new Date(),
 			})
-			.returning();
+			.returning()
+			.pipe(Effect.orDie);
 
 		return {
 			data: provider,
@@ -176,7 +181,7 @@ const createProvider = authed.provider.create
 
 const updateProvider = authed.provider.update
 	.use(requireOrganization("manage_providers"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -189,9 +194,10 @@ const updateProvider = authed.provider.update
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.limit(1);
+			.limit(1)
+			.pipe(Effect.orDie);
 		if (!stored) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "PROVIDER_NOT_FOUND",
 					message: "Provider not found",
@@ -203,7 +209,7 @@ const updateProvider = authed.provider.update
 			...input,
 		});
 		if (issue) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).BadRequestError(
 				new AppErrors.BadRequestError({
 					reason: issue[1],
 					message: `The ${issue[0]} does not suit the provider`,
@@ -217,7 +223,7 @@ const updateProvider = authed.provider.update
 			...(apiKey === undefined
 				? {}
 				: {
-						apiKeyEncrypted: yield* encryptApiKey(apiKey),
+						apiKeyEncrypted: yield* encryptApiKey(apiKey).pipe(Effect.orDie),
 					}),
 			updatedAt: new Date(),
 		};
@@ -231,10 +237,11 @@ const updateProvider = authed.provider.update
 					eq(dbSchema.provider.organizationId, organizationId),
 				),
 			)
-			.returning();
+			.returning()
+			.pipe(Effect.orDie);
 
 		if (!provider) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "PROVIDER_NOT_FOUND",
 					message: "Provider not found",
@@ -249,7 +256,7 @@ const updateProvider = authed.provider.update
 
 const deleteProviders = authed.provider.delete
 	.use(requireOrganization("manage_providers"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 		const providerIds = input.refs.map((ref) => ref.id);
@@ -264,10 +271,11 @@ const deleteProviders = authed.provider.delete
 					eq(dbSchema.provider.organizationId, organizationId),
 					inArray(dbSchema.provider.id, providerIds),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		if (existingProviders.length !== providerIds.length) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "PROVIDER_NOT_FOUND",
 					message: "One or more providers were not found",
@@ -286,7 +294,8 @@ const deleteProviders = authed.provider.delete
 					eq(dbSchema.organization.id, organizationId),
 					inArray(dbSchema.organization.webSearchProviderId, providerIds),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		yield* db
 			.delete(dbSchema.provider)
@@ -295,7 +304,8 @@ const deleteProviders = authed.provider.delete
 					eq(dbSchema.provider.organizationId, organizationId),
 					inArray(dbSchema.provider.id, providerIds),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		return {
 			success: true,
