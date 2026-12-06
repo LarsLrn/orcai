@@ -1,5 +1,5 @@
-import type { Locator } from "@playwright/test";
-import { createApiClient } from "../../fixtures/api";
+import type { Locator, Page } from "@playwright/test";
+import { type ApiClient, createApiClient } from "../../fixtures/api";
 import { baseURL } from "../../fixtures/env";
 import { expect, test } from "../../fixtures/index";
 import {
@@ -10,27 +10,84 @@ import {
 } from "../../fixtures/members/members";
 import { message } from "../../fixtures/messages";
 import { enterApp, open } from "../../fixtures/navigation";
+import type { WorkerOrganisation } from "../../fixtures/organisation";
 import { addMember, createUser } from "../../fixtures/users";
 
-/** Swap the preselected receiver for the member with `email`. */
-const chooseReceiver = async (dialog: Locator, email: string) => {
-	await dialog
-		.getByRole("button", {
-			name: message("ownership_receiver_change_button"),
-		})
-		.click();
-	await dialog
+/** The receiver row whose name or email is exactly `text`. */
+const receiverRow = (dialog: Locator, text: string) =>
+	dialog.getByRole("button").filter({
+		has: dialog.page().getByText(text, {
+			exact: true,
+		}),
+	});
+
+const searchReceivers = (dialog: Locator, search: string) =>
+	dialog
 		.getByRole("textbox", {
 			name: message("ownership_receiver_search_placeholder"),
 		})
-		.fill(email);
-	await dialog
-		.getByRole("button")
-		.filter({
-			hasText: email,
+		.fill(search);
+
+/**
+ * Search for one member and choose them once `leftOut`, a member listed
+ * before the search, is gone: rows above the match move when it filters.
+ */
+const chooseReceiver = async (
+	dialog: Locator,
+	search: string,
+	leftOut: string,
+) => {
+	await expect(receiverRow(dialog, leftOut)).toBeVisible();
+	await searchReceivers(dialog, search);
+	await expect(receiverRow(dialog, leftOut)).toHaveCount(0);
+	await receiverRow(dialog, search).click();
+	await expect(
+		dialog.getByRole("button", {
+			name: message("ownership_receiver_change_button"),
+		}),
+	).toBeVisible();
+};
+
+/** A new bot that `member` owns. */
+const createBot = async (member: ApiClient) => {
+	const { data: behaviour } = await member.block.create(
+		behaviourInput(`E2E Handed Behaviour ${Date.now()}`),
+	);
+	const { data: bot } = await member.bot.save({
+		name: `E2E Handed Bot ${Date.now()}`,
+		description: "Created by the members slice.",
+		status: "ready",
+		behaviourId: behaviour.id,
+		repositoryIds: [],
+	});
+	return bot;
+};
+
+const openHandOver = async (
+	page: Page,
+	organisation: WorkerOrganisation,
+	bot: {
+		id: string;
+		name: string;
+	},
+) => {
+	await enterApp(page, organisation.slug);
+	await open(page, `/app/library/bots/${bot.id}`);
+	await page
+		.getByRole("button", {
+			name: message("common_more_actions"),
 		})
 		.click();
-	await expect(dialog.getByText(email)).toBeVisible();
+	await page
+		.getByRole("menuitem", {
+			name: message("ownership_hand_over_action"),
+		})
+		.click();
+	return page.getByRole("dialog", {
+		name: message("ownership_hand_over_title", {
+			name: bot.name,
+		}),
+	});
 };
 
 test("members: removing a member hands their block to the member chosen", async ({
@@ -80,7 +137,13 @@ test("members: removing a member hands their block to the member chosen", async 
 		),
 	).toBeVisible();
 	await expect(dialog.getByText(org.users.admin.email)).toBeVisible();
-	await chooseReceiver(dialog, org.users.manager.email);
+	await dialog
+		.getByRole("button", {
+			name: message("ownership_receiver_change_button"),
+		})
+		.click();
+	await chooseReceiver(dialog, org.users.manager.email, org.users.admin.email);
+	await expect(dialog.getByText(org.users.manager.email)).toBeVisible();
 	await dialog
 		.getByRole("button", {
 			name: message("common_remove_button"),
@@ -184,50 +247,28 @@ test("members: the owner hands a bot over and keeps Can manage", async ({
 	pageAs,
 	zedTokens,
 }) => {
-	const name = `E2E Handed Bot ${Date.now()}`;
 	// A member who does not manage groups finds the receiver by name.
-	const { data: manager } = await api.as("manager").user.me({});
-	const { data: behaviour } = await api
-		.as("member")
-		.block.create(behaviourInput(`E2E Handed Behaviour ${Date.now()}`));
-	const { data: bot } = await api.as("member").bot.save({
-		name,
-		description: "Created by the members slice.",
-		status: "ready",
-		behaviourId: behaviour.id,
-		repositoryIds: [],
+	const receiver = await createUser("receiving");
+	await addMember(api.as("admin", org), {
+		user: receiver,
+		role: "member",
+		zedTokens,
 	});
+	const receiverClient = createApiClient(
+		baseURL(),
+		receiver.session.cookieHeader,
+		zedTokens,
+	);
+	await receiverClient.user.setActiveOrganization({
+		organizationId: org.id,
+	});
+	const { data: admin } = await api.as("admin").user.me({});
+
+	const bot = await createBot(api.as("member"));
 
 	const page = await pageAs("member");
-	await enterApp(page, org.slug);
-	await open(page, `/app/library/bots/${bot.id}`);
-	await page
-		.getByRole("button", {
-			name: message("common_more_actions"),
-		})
-		.click();
-	await page
-		.getByRole("menuitem", {
-			name: message("ownership_hand_over_action"),
-		})
-		.click();
-
-	const dialog = page.getByRole("dialog", {
-		name: message("ownership_hand_over_title", {
-			name,
-		}),
-	});
-	await dialog
-		.getByRole("textbox", {
-			name: message("ownership_receiver_search_placeholder"),
-		})
-		.fill(manager.name);
-	await dialog
-		.getByRole("button")
-		.filter({
-			hasText: manager.name,
-		})
-		.click();
+	const dialog = await openHandOver(page, org, bot);
+	await chooseReceiver(dialog, receiver.name, admin.name);
 	await dialog
 		.getByRole("button", {
 			name: message("ownership_hand_over_action"),
@@ -237,13 +278,72 @@ test("members: the owner hands a bot over and keeps Can manage", async ({
 	await expect(dialog).toHaveCount(0);
 
 	await adoptZedToken(page, zedTokens);
-	const asReceiver = await api.as("manager").bot.find({
+	const asReceiver = await receiverClient.bot.find({
 		id: bot.id,
 	});
-	expect(asReceiver.data.userId).toBe(org.users.manager.id);
+	expect(asReceiver.data.userId).toBe(receiver.id);
 	// The previous owner keeps Can manage, so it still manages access.
 	const asPrevious = await api.as("member").bot.find({
 		id: bot.id,
 	});
 	expect(asPrevious.data.capabilities.manage_access).toBe(true);
+});
+
+test("members: a receiver pressed while the search loads is chosen on release", async ({
+	api,
+	orgs,
+	pageAs,
+}) => {
+	// Its only receivers are the admin and, below, the manager.
+	const organisation = await orgs.create(`E2E Pressed Receiver ${Date.now()}`);
+	const { data: admin } = await api.as("admin", organisation).user.me({});
+	const { data: manager } = await api.as("manager", organisation).user.me({});
+
+	const bot = await createBot(api.as("member", organisation));
+
+	const page = await pageAs("member", organisation);
+	const dialog = await openHandOver(page, organisation, bot);
+	const adminRow = receiverRow(dialog, admin.name);
+	const managerRow = receiverRow(dialog, manager.name);
+	await expect(managerRow).toBeVisible();
+
+	// The search's answer waits until the test lets it through.
+	let markSearched: () => void = () => undefined;
+	const searched = new Promise<void>((resolve) => {
+		markSearched = resolve;
+	});
+	let answer: () => void = () => undefined;
+	const answered = new Promise<void>((resolve) => {
+		answer = resolve;
+	});
+	await page.route(/\/receivers$/, async (route) => {
+		if (route.request().postData()?.includes(admin.name)) {
+			markSearched();
+			await answered;
+		}
+		await route.continue();
+	});
+	await adminRow.hover();
+	const pressed = await adminRow.elementHandle();
+	await page.mouse.down();
+	await searchReceivers(dialog, admin.name);
+
+	// While the search loads, the list it replaces stays with the pressed row.
+	await searched;
+	await expect(managerRow).toBeVisible();
+	expect(await pressed?.evaluate((row) => row.isConnected)).toBe(true);
+
+	answer();
+	await expect(managerRow).toHaveCount(0);
+	await expect(adminRow).toBeVisible();
+	expect(await pressed?.evaluate((row) => row.isConnected)).toBe(true);
+	await page.mouse.up();
+
+	await expect(
+		dialog.getByText(
+			message("ownership_hand_over_confirm", {
+				name: admin.name,
+			}),
+		),
+	).toBeVisible();
 });
