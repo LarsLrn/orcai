@@ -8,14 +8,14 @@
 		"./testing": "./test/isolated-pg-boss.ts"
 	},
 	"dependencies": {
-		"@opentelemetry/core": "2.12.1",
+		"@opentelemetry/core": "3.1.2",
 		"@orcai/core": "workspace:*",
 		"@orcai/db": "workspace:*",
 		"@orcai/observability": "workspace:*",
 		"@orcai/schema": "workspace:*",
 		"drizzle-orm": "catalog:",
 		"effect": "catalog:",
-		"pg-boss": "12.39.0",
+		"pg-boss": "12.40.1",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
