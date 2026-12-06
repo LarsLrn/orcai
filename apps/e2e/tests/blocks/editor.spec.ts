@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import {
 	type Api,
 	expect,
@@ -192,4 +192,164 @@ test("blocks: the editor toolbar scrolls to its inserts on a phone", async ({
 	await editor.click();
 	await insertTable.click();
 	await expect(editor.getByRole("table")).toBeVisible();
+});
+
+const marks = [
+	[
+		"editor_control_bold",
+		"strong",
+	],
+	[
+		"editor_control_italic",
+		"em",
+	],
+	[
+		"editor_control_underline",
+		"u",
+	],
+	[
+		"editor_control_strike",
+		"s",
+	],
+	[
+		"editor_control_code",
+		"code",
+	],
+] as const;
+
+test("blocks: the bubble menu toggles marks on a selection and stays open", async ({
+	api,
+	org,
+	pageAs,
+}) => {
+	const { page, editor } = await openBehaviourEditor({
+		api,
+		org,
+		pageAs,
+	});
+	const menu = page.getByRole("toolbar", {
+		name: message("editor_bubble_menu_label"),
+	});
+	await editor.click();
+	await page.keyboard.type("Write to the lab");
+	await page.keyboard.press("Shift+Home");
+	await expect(menu).toBeVisible();
+
+	for (const [key, tag] of marks) {
+		const button = menu.getByRole("button", {
+			name: message(key),
+			exact: true,
+		});
+		for (const pressed of [
+			true,
+			false,
+			true,
+			false,
+		]) {
+			await button.click();
+			await expect(button).toHaveAttribute("aria-pressed", String(pressed));
+			await expect(editor.locator(tag)).toHaveText(
+				pressed
+					? [
+							"Write to the lab",
+						]
+					: [],
+			);
+			await expect(menu).toBeVisible();
+		}
+	}
+
+	const item = (key: string) =>
+		menu.getByRole("button", {
+			name: message(key),
+			exact: true,
+		});
+	await item("editor_control_bold").focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(item("editor_control_italic")).toBeFocused();
+	await page.keyboard.press("ArrowLeft");
+	await page.keyboard.press("ArrowLeft");
+	await expect(
+		menu.getByRole("button", {
+			name: message("editor_control_paragraph"),
+			exact: true,
+		}),
+	).toBeFocused();
+	await expect(menu).toBeVisible();
+});
+
+/** The viewport box of the first occurrence of `text` in the editor. */
+const textBox = (editor: Locator, text: string) =>
+	editor.evaluate((root, text) => {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const start = node.textContent?.indexOf(text) ?? -1;
+			if (start >= 0) {
+				const range = document.createRange();
+				range.setStart(node, start);
+				range.setEnd(node, start + text.length);
+				const { left, right, top, height } = range.getBoundingClientRect();
+				return {
+					left,
+					right,
+					middle: top + height / 2,
+				};
+			}
+		}
+		throw new Error(`No "${text}" in the editor`);
+	}, text);
+
+test("blocks: the bubble menu follows a double-click and a drag", async ({
+	api,
+	org,
+	pageAs,
+}) => {
+	const { page, editor } = await openBehaviourEditor({
+		api,
+		org,
+		pageAs,
+	});
+	const menu = page.getByRole("toolbar", {
+		name: message("editor_bubble_menu_label"),
+	});
+	const bold = menu.getByRole("button", {
+		name: message("editor_control_bold"),
+		exact: true,
+	});
+	const italic = menu.getByRole("button", {
+		name: message("editor_control_italic"),
+		exact: true,
+	});
+	await editor.click();
+	await page.keyboard.type("Write to the lab");
+	await expect(menu).toBeHidden();
+
+	const lab = await textBox(editor, "lab");
+	await page.mouse.dblclick((lab.left + lab.right) / 2, lab.middle);
+	await expect(menu).toBeVisible();
+	await bold.click();
+	await expect(editor.locator("strong")).toHaveText([
+		"lab",
+	]);
+	await expect(menu).toBeVisible();
+
+	const to = await textBox(editor, "to");
+	const the = await textBox(editor, "the");
+	await page.mouse.move(to.left + 1, to.middle);
+	await page.mouse.down();
+	await page.mouse.move(the.right - 1, the.middle, {
+		steps: 10,
+	});
+	await page.mouse.up();
+	await expect(menu).toBeVisible();
+	await italic.click();
+	await expect(editor.locator("em")).toHaveText([
+		"to the",
+	]);
+	await expect(editor.locator("strong")).toHaveText([
+		"lab",
+	]);
+
+	await page.mouse.click(to.left + 1, to.middle);
+	await expect(menu).toBeHidden();
 });

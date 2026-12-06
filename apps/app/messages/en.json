@@ -3080,6 +3080,7 @@
 	"assets_panel_repository_failed_count": "{count} failed",
 	"assets_panel_repository_preparing": "Assets are being prepared",
 	"assets_panel_repository_ready": "All assets ready",
+	"editor_bubble_menu_label": "Format selection",
 	"editor_colour_blue_option": "Blue",
 	"editor_colour_brown_option": "Brown",
 	"editor_colour_default_option": "Default",

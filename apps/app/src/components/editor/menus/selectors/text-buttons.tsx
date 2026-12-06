@@ -1,5 +1,6 @@
+import { Toolbar } from "@base-ui/react/toolbar";
 import type { Editor } from "@tiptap/core";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { controls, type EditorControl, useControl } from "../../controls";
 import { LinkSelector } from "./link-selector";
@@ -22,20 +23,24 @@ const MarkButton = ({
 	const { isActive, canRun, run } = useControl(editor, control);
 
 	return (
-		<Button
-			variant="ghost"
-			size="icon"
+		<Toolbar.Button
 			aria-label={control.label()}
 			aria-pressed={isActive}
 			disabled={!canRun}
-			className="shrink-0 rounded-none"
+			className={cn(
+				buttonVariants({
+					variant: "ghost",
+					size: "icon",
+				}),
+				"shrink-0 rounded-none data-disabled:pointer-events-none data-disabled:opacity-50",
+			)}
 			onClick={run}
 		>
 			<control.icon
 				className={cn("size-4", isActive && "text-primary")}
 				strokeWidth={2.5}
 			/>
-		</Button>
+		</Toolbar.Button>
 	);
 };
 

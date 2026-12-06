@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { submitForm } from "../../fixtures/forms";
 import { expect, test } from "../../fixtures/index";
 import { message } from "../../fixtures/messages";
@@ -15,6 +15,27 @@ const editLink = (page: Page) =>
 	page.getByRole("link", {
 		name: message("organization_profile_edit_link"),
 	});
+
+/** The viewport box of the first occurrence of `text` in the editor. */
+const textBox = (editor: Locator, text: string) =>
+	editor.evaluate((root, text) => {
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const start = node.textContent?.indexOf(text) ?? -1;
+			if (start >= 0) {
+				const range = document.createRange();
+				range.setStart(node, start);
+				range.setEnd(node, start + text.length);
+				const { left, right, top, height } = range.getBoundingClientRect();
+				return {
+					left,
+					right,
+					middle: top + height / 2,
+				};
+			}
+		}
+		throw new Error(`No "${text}" in the editor`);
+	}, text);
 
 test("orgs: an admin describes the organisation and a member of another reads it on its page", async ({
 	api,
@@ -41,6 +62,23 @@ test("orgs: an admin describes the organisation and a member of another reads it
 		fill: async () => {
 			await editor.click();
 			await admin.keyboard.type("We build tutoring bots for methods courses.");
+			const tutoring = await textBox(editor, "tutoring");
+			const bots = await textBox(editor, "bots");
+			await admin.mouse.move(tutoring.left + 1, tutoring.middle);
+			await admin.mouse.down();
+			await admin.mouse.move(bots.right - 1, bots.middle, {
+				steps: 10,
+			});
+			await admin.mouse.up();
+			await admin
+				.getByRole("button", {
+					name: message("editor_control_bold"),
+					exact: true,
+				})
+				.click();
+			await expect(editor.locator("strong")).toHaveText([
+				"tutoring bots",
+			]);
 		},
 		submit: message("orgs_form_submit_button"),
 		until: /\/app\/organization$/,
@@ -68,6 +106,9 @@ test("orgs: an admin describes the organisation and a member of another reads it
 	await expect(
 		admin.getByText("We build tutoring bots for methods courses."),
 	).toBeVisible();
+	await expect(admin.getByRole("main").locator("strong")).toHaveText([
+		"tutoring bots",
+	]);
 	await expect(
 		admin
 			.getByRole("main")
