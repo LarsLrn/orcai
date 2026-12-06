@@ -23,7 +23,6 @@ import { and, eq } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { removeMembers } from "@/lib/organizations/organization-membership";
-import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import { sharedHandlerOptions } from "@/lib/orpc/implementation/handler";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { router } from "@/lib/orpc/router";
@@ -691,7 +690,6 @@ describe("organization analytics scope", () => {
 						"effect/context": Context.add(services, SpiceDbService, {
 							spice: botLookupsFail,
 						}),
-						"effect/wrap": effectWrap,
 					},
 				},
 			);

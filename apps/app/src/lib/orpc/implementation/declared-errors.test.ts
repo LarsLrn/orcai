@@ -225,6 +225,25 @@ describe("declaredErrors", () => {
 			},
 		],
 		[
+			"UnavailableError with params",
+			declared.UnavailableError(
+				new AppErrors.UnavailableError({
+					reason: "UPLOAD_TOO_MANY_FILES",
+					params: {
+						maxFiles: 3,
+					},
+					message: "Too many files",
+				}),
+			),
+			"SERVICE_UNAVAILABLE",
+			{
+				reason: "UPLOAD_TOO_MANY_FILES",
+				params: {
+					maxFiles: 3,
+				},
+			},
+		],
+		[
 			"QuotaDeniedError",
 			declared.QuotaDeniedError(
 				new QuotaDeniedError({

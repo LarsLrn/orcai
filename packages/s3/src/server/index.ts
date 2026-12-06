@@ -8,6 +8,7 @@ export {
 	sendPutObjectCommand,
 } from "./commands";
 export { presignOrigin, S3ConfigLive, S3ConfigService } from "./config";
+/** @public `S3Error` is named in the inferred error types of S3 operations. */
 export { isS3NoSuchKey, isS3NotFound, S3Error } from "./errors";
 export {
 	deletePrefixRecursively,

@@ -15,7 +15,6 @@ export type {
 	StoredExtractionArtifact,
 	StoredExtractionImage,
 } from "./artifact/types";
-export { ProcessError } from "./errors";
 export { extract } from "./extract/extract";
 export { belowFigureSize } from "./extract/figure-size";
 export { getExtractionProfileConfig } from "./extract/profiles";

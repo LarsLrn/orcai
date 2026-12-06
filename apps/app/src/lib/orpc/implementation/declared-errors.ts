@@ -77,6 +77,7 @@ export const declaredErrors = (errors: DeclaredErrorConstructors) => ({
 			errors.SERVICE_UNAVAILABLE({
 				data: {
 					reason: error.reason,
+					params: error.params,
 				},
 				cause: error,
 			}),

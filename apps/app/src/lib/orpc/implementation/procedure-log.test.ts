@@ -43,16 +43,16 @@ describe("logProcedureError", () => {
 		]);
 	});
 
-	test("an internal error is logged at error", () => {
-		log(
-			new ORPCError("INTERNAL_SERVER_ERROR", {
-				cause: new Error("boom"),
-			}),
-		);
+	test("a defect is logged at error with its cause", () => {
+		log(new Error("boom"));
 
 		expect(logged).toEqual([
 			"Error ORPC procedure failed",
 		]);
+		expect(annotations).toMatchObject({
+			"orpc.error.code": "INTERNAL_SERVER_ERROR",
+			"error.cause": expect.stringContaining("Error: boom"),
+		});
 	});
 
 	test("a conflict standing in for a unique violation keeps its database diagnostics, not the query", () => {
@@ -89,12 +89,10 @@ describe("logProcedureError", () => {
 
 	test("a database failure keeps its diagnostics", () => {
 		log(
-			new ORPCError("INTERNAL_SERVER_ERROR", {
-				cause: new SqlError.SqlError({
-					reason: new SqlError.LockTimeoutError({
-						cause: Object.assign(new Error("lock timeout"), {
-							code: "55P03",
-						}),
+			new SqlError.SqlError({
+				reason: new SqlError.LockTimeoutError({
+					cause: Object.assign(new Error("lock timeout"), {
+						code: "55P03",
 					}),
 				}),
 			}),

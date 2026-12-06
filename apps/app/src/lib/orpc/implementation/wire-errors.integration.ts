@@ -7,7 +7,7 @@ import {
 	QuotaUnavailableError,
 	QuotaWriteFailedError,
 } from "@orcai/quota";
-import { SpiceDbService } from "@orcai/spice-db";
+import { SpiceDbError, SpiceDbService } from "@orcai/spice-db";
 import { headZedToken } from "@orcai/spice-db/testing";
 import { rejection } from "@orcai/testing";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
@@ -19,7 +19,11 @@ import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 import { SqlError } from "effect/sql";
 import { z } from "zod/v4";
-import { toolErrorText } from "@/lib/ai/tools/tool-error";
+import {
+	AssistantToolError,
+	runAssistantTool,
+	toolErrorText,
+} from "@/lib/ai/tools/tool-error";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import {
 	definedErrorsOnly,
@@ -31,7 +35,7 @@ import {
 	appIntegration,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
-import { effectWrap } from "./effect-wrap";
+import { declaredErrors } from "./declared-errors";
 import { sharedHandlerOptions } from "./handler";
 import type { ORPCContext } from "./os";
 
@@ -72,24 +76,24 @@ const scriptedContract = {
 const scripted = implement(scriptedContract).$context<ORPCContext>();
 
 const scriptedRouter = {
-	quotaDenied: scripted.quotaDenied.effect(function* () {
-		return yield* Effect.fail(
+	quotaDenied: scripted.quotaDenied.effect(function* ({ errors }) {
+		return yield* declaredErrors(errors).QuotaDeniedError(
 			new QuotaDeniedError({
 				reason: "QUOTA_EXHAUSTED",
 				message: "The pool is used up.",
 			}),
 		);
 	}),
-	quotaUnavailable: scripted.quotaUnavailable.effect(function* () {
-		return yield* Effect.fail(
+	quotaUnavailable: scripted.quotaUnavailable.effect(function* ({ errors }) {
+		return yield* declaredErrors(errors).QuotaUnavailableError(
 			new QuotaUnavailableError({
 				message: "The ledger could not be read.",
 				cause: new Error("connection refused"),
 			}),
 		);
 	}),
-	quotaWriteFailed: scripted.quotaWriteFailed.effect(function* () {
-		return yield* Effect.fail(
+	quotaWriteFailed: scripted.quotaWriteFailed.effect(function* ({ errors }) {
+		return yield* declaredErrors(errors).QuotaWriteFailedError(
 			new QuotaWriteFailedError({
 				message: "The ledger could not be written.",
 				cause: new Error("connection refused"),
@@ -106,8 +110,8 @@ const scriptedRouter = {
 		hanging.resolve();
 		return yield* Effect.never;
 	}),
-	notFoundEntity: scripted.notFoundEntity.effect(function* () {
-		return yield* Effect.fail(
+	notFoundEntity: scripted.notFoundEntity.effect(function* ({ errors }) {
+		return yield* declaredErrors(errors).NotFoundError(
 			new AppErrors.NotFoundError({
 				reason: "ASSET_NOT_FOUND",
 				entity: "asset",
@@ -115,8 +119,8 @@ const scriptedRouter = {
 			}),
 		);
 	}),
-	conflictParams: scripted.conflictParams.effect(function* () {
-		return yield* Effect.fail(
+	conflictParams: scripted.conflictParams.effect(function* ({ errors }) {
+		return yield* declaredErrors(errors).ConflictError(
 			new AppErrors.ConflictError({
 				reason: "BLOCK_USED_BY_LISTED_BOTS",
 				params: {
@@ -128,8 +132,9 @@ const scriptedRouter = {
 			}),
 		);
 	}),
+	// A unique violation no handler translates, which dies at the edge.
 	uniqueViolation: scripted.uniqueViolation.effect(function* () {
-		return yield* Effect.fail(
+		return yield* Effect.die(
 			new SqlError.SqlError({
 				reason: new SqlError.UniqueViolation({
 					constraint: "scripted_unique",
@@ -255,6 +260,8 @@ const spiceDbDown = (services: Services) =>
 		spice: unreachable,
 	});
 
+const databaseDefect = new Error("secret internal detail");
+
 /** Services whose database throws on any use, a defect rather than a failure. */
 const databaseThrows = (services: Services) =>
 	Context.add(
@@ -264,7 +271,7 @@ const databaseThrows = (services: Services) =>
 			{},
 			{
 				get: () => {
-					throw new Error("secret internal detail");
+					throw databaseDefect;
 				},
 			},
 		) as never,
@@ -304,7 +311,6 @@ const setup = async () => {
 			...context,
 			auth: options.signedIn === false ? undefined : context.auth,
 			"effect/context": options.services?.(services) ?? services,
-			"effect/wrap": effectWrap,
 		} satisfies ORPCContext & {
 			auth: unknown;
 		};
@@ -392,7 +398,7 @@ const scriptedCall = (name: keyof typeof scriptedContract): Call => ({
 const internalError = {
 	status: 500,
 	error: {
-		defined: true,
+		defined: false,
 		code: "INTERNAL_SERVER_ERROR",
 		message: "Internal Server Error",
 	},
@@ -612,7 +618,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "CONFLICT",
-					message: "Conflict",
+					message: "Conflict.",
 					data: {
 						reason: "BLOCK_USED_BY_LISTED_BOTS",
 						params: {
@@ -634,7 +640,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "NOT_FOUND",
-					message: "Not Found",
+					message: "Resource not found.",
 					data: {
 						reason: "ASSET_NOT_FOUND",
 						entity: "asset",
@@ -649,7 +655,7 @@ describe.each([
 	);
 
 	test(
-		"a duplicate group name or organisation slug answers 409 ALREADY_EXISTS, as does a unique violation no handler catches",
+		"a duplicate group name or organisation slug answers 409 ALREADY_EXISTS, a unique violation no handler translates a bare 500",
 		async () => {
 			const { contextOf, organizationId, admin } = await setup();
 			const conflict = {
@@ -704,13 +710,7 @@ describe.each([
 					scriptedCall("uniqueViolation"),
 					await contextOf(admin),
 				),
-			).toEqual({
-				...conflict,
-				error: {
-					...conflict.error,
-					message: "Conflict",
-				},
-			});
+			).toEqual(internalError);
 		},
 		TIMEOUT,
 	);
@@ -913,7 +913,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "BAD_REQUEST",
-					message: "Bad Request",
+					message: "Bad request.",
 					data: {
 						reason: "QUOTA_EXHAUSTED",
 					},
@@ -932,7 +932,7 @@ describe.each([
 					error: {
 						defined: true,
 						code: "SERVICE_UNAVAILABLE",
-						message: "Service Unavailable",
+						message: "Service unavailable.",
 						data: {
 							reason: "QUOTA_CHECK_FAILED",
 						},
@@ -1316,7 +1316,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 	);
 
 	test(
-		"reads a duplicate group name, and an uncaught unique violation without the query",
+		"reads a duplicate group name, and an untranslated unique violation without the query",
 		async () => {
 			const { contextOf, admin } = await setup();
 			const name = `Group ${crypto.randomUUID()}`;
@@ -1359,56 +1359,62 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 					},
 				),
 			);
-			expect(uncaught).toBeInstanceOf(ORPCError);
+			expect(uncaught).toBeInstanceOf(SqlError.SqlError);
 			expect(toolErrorText(uncaught)).toBe(
-				"ALREADY_EXISTS: This entry already exists.",
+				"INTERNAL_SERVER_ERROR: The request failed on the server.",
 			);
 		},
 		TIMEOUT,
 	);
 
 	test(
-		"reads a server failure as generic text",
+		"reads a server failure as generic text, keeps the defect as its cause and logs it once",
 		async () => {
 			const { contextOf, admin } = await setup();
 			const find = async (context: ORPCContext) => {
+				logged.length = 0;
 				const error = await rejection(
-					run(
-						procedures.group.find(
-							{
-								id: crypto.randomUUID(),
-							},
-							{
-								context,
-							},
+					runAssistantTool(
+						Effect.flatMap(Procedures, (procedures) =>
+							procedures.group.find(
+								{
+									id: crypto.randomUUID(),
+								},
+								{
+									context,
+								},
+							),
 						),
+						{
+							context,
+							abortSignal: undefined,
+						},
 					),
 				);
-				expect(error).toBeInstanceOf(ORPCError);
-				expect((error as ORPCError<string, unknown>).toJSON()).toEqual<unknown>(
-					{
-						defined: true,
-						code: "INTERNAL_SERVER_ERROR",
-						message: "Internal Server Error",
-					},
+				expect(error).toBeInstanceOf(AssistantToolError);
+				expect((error as AssistantToolError).message).toBe(
+					"INTERNAL_SERVER_ERROR: The request failed on the server.",
 				);
-				return toolErrorText(error);
+				expect(logged).toEqual([
+					"Error Assistant tool failed",
+				]);
+				// In process, the defect reaches the caller as it is.
+				return (error as AssistantToolError).cause;
 			};
 
-			expect(
-				await find(
-					await contextOf(admin, {
-						zedToken: "not-a-zed-token",
-					}),
-				),
-			).toBe("INTERNAL_SERVER_ERROR: The request failed on the server.");
+			const rejectedToken = await find(
+				await contextOf(admin, {
+					zedToken: "not-a-zed-token",
+				}),
+			);
+			expect(rejectedToken).toBeInstanceOf(SpiceDbError);
 			expect(
 				await find(
 					await contextOf(admin, {
 						services: databaseThrows,
 					}),
 				),
-			).toBe("INTERNAL_SERVER_ERROR: The request failed on the server.");
+			).toBe(databaseDefect);
 		},
 		TIMEOUT,
 	);
@@ -1695,8 +1701,13 @@ describe.each([
 			"a nested call's undeclared error reaches the client with its own code",
 			async () => {
 				const { contextOf, admin } = await setup();
-				const context = await contextOf(admin);
-				const answered = {
+				expect(
+					await answer(
+						transport,
+						scriptedCall("nestedUndeclared"),
+						await contextOf(admin),
+					),
+				).toEqual({
 					status: 400,
 					error: {
 						defined: false,
@@ -1714,19 +1725,7 @@ describe.each([
 					logged: [
 						"Info ORPC procedure failed",
 					],
-				};
-
-				expect(
-					await answer(transport, scriptedCall("nestedUndeclared"), context),
-				).toEqual(answered);
-				logged.length = 0;
-				// Without the mapping half of the wrap, as oRPC throws a defect.
-				expect(
-					await answer(transport, scriptedCall("nestedUndeclared"), {
-						...context,
-						"effect/wrap": undefined,
-					}),
-				).toEqual(answered);
+				});
 			},
 			TIMEOUT,
 		);
