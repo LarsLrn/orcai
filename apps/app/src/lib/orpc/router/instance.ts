@@ -12,6 +12,7 @@ import {
 } from "@orcai/schema";
 import { and, asc, eq, getColumns, ilike, or } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { removeImage } from "@/lib/images/images";
 import { inviteToOrganization } from "@/lib/organizations/organization-invitations";
@@ -21,6 +22,7 @@ import {
 	removeMembers,
 } from "@/lib/organizations/organization-membership";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireInstanceAdminMiddleware } from "@/lib/orpc/middlewares/auth";
 import { instanceUserColumns } from "@/lib/orpc/router/user/instance-user-columns";
 import { eligibleReceivers, ownedContent } from "@/lib/ownership/ownership";
@@ -42,7 +44,7 @@ const organizationNotFound = () =>
 
 const user = authed.instance.user
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		const db = yield* DB;
 		const [found] = yield* db
 			.select({
@@ -53,8 +55,12 @@ const user = authed.instance.user
 				),
 			})
 			.from(dbSchema.user)
-			.where(eq(dbSchema.user.id, input.id));
-		if (!found) return yield* Effect.fail(userNotFound(input.id));
+			.where(eq(dbSchema.user.id, input.id))
+			.pipe(Effect.orDie);
+		if (!found)
+			return yield* declaredErrors(errors).NotFoundError(
+				userNotFound(input.id),
+			);
 		return {
 			data: found,
 		};
@@ -106,12 +112,12 @@ const userMemberships = authed.instance.userMemberships
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 	});
 
 const organization = authed.instance.organization
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		const db = yield* DB;
 		const [found] = yield* db
 			.select({
@@ -122,8 +128,12 @@ const organization = authed.instance.organization
 				),
 			})
 			.from(dbSchema.organization)
-			.where(eq(dbSchema.organization.id, input.id));
-		if (!found) return yield* Effect.fail(organizationNotFound());
+			.where(eq(dbSchema.organization.id, input.id))
+			.pipe(Effect.orDie);
+		if (!found)
+			return yield* declaredErrors(errors).NotFoundError(
+				organizationNotFound(),
+			);
 		return {
 			data: found,
 		};
@@ -174,7 +184,7 @@ const organizationMembers = authed.instance.organizationMembers
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 		return {
 			data: data.map((row) => ({
 				...row,
@@ -188,13 +198,15 @@ const organizationReadiness = authed.instance.organizationReadiness
 	.use(requireInstanceAdminMiddleware)
 	.effect(function* ({ input }) {
 		return {
-			data: yield* readOrganizationReadiness(input.organizationId),
+			data: yield* readOrganizationReadiness(input.organizationId).pipe(
+				Effect.orDie,
+			),
 		};
 	});
 
 const addMember = authed.instance.addMember
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* addOrganizationMember({
 			organizationId: input.organizationId,
 			userId: input.userId,
@@ -203,7 +215,17 @@ const addMember = authed.instance.addMember
 				kind: "instance-admin",
 				userId: context.auth.user.id,
 			},
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ConflictError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 		};
@@ -211,7 +233,7 @@ const addMember = authed.instance.addMember
 
 const changeMemberRole = authed.instance.changeMemberRole
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { handedOver } = yield* changeOrganizationMemberRole({
 			organizationId: input.organizationId,
 			userId: input.userId,
@@ -221,7 +243,16 @@ const changeMemberRole = authed.instance.changeMemberRole
 				kind: "instance-admin",
 				userId: context.auth.user.id,
 			},
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 			handedOver: handedOver ?? null,
@@ -230,7 +261,7 @@ const changeMemberRole = authed.instance.changeMemberRole
 
 const removeMember = authed.instance.removeMember
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const handedOver = yield* removeMembers({
 			organizationId: input.organizationId,
 			userIds: [
@@ -241,7 +272,15 @@ const removeMember = authed.instance.removeMember
 				kind: "instance-admin",
 				userId: context.auth.user.id,
 			},
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 			handedOver: handedOver ?? null,
@@ -262,7 +301,7 @@ const listOwnedContent = authed.instance.ownedContent
 				: {
 						kind: "first-admin",
 					},
-		});
+		}).pipe(Effect.orDie);
 		return {
 			data,
 			rowCount: data.length,
@@ -276,7 +315,7 @@ const listReceivers = authed.instance.receivers
 		const data = yield* eligibleReceivers({
 			...input,
 			canSeeEmail: true,
-		});
+		}).pipe(Effect.orDie);
 		return {
 			data,
 			rowCount: data.length,
@@ -285,7 +324,7 @@ const listReceivers = authed.instance.receivers
 
 const inviteMember = authed.instance.inviteMember
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { skipped } = yield* inviteToOrganization({
 			organizationId: input.organizationId,
 			emails: [
@@ -300,7 +339,14 @@ const inviteMember = authed.instance.inviteMember
 				id: context.auth.user.id,
 				name: context.auth.user.name || context.auth.user.email,
 			},
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 			skipped,
@@ -309,11 +355,18 @@ const inviteMember = authed.instance.inviteMember
 
 const removeUserImage = authed.instance.removeUserImage
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		yield* removeImage({
 			kind: "user",
 			userId: input.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 		};
@@ -321,11 +374,18 @@ const removeUserImage = authed.instance.removeUserImage
 
 const removeOrganizationLogo = authed.instance.removeOrganizationLogo
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		yield* removeImage({
 			kind: "organization",
 			organizationId: input.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return {
 			success: true,
 		};

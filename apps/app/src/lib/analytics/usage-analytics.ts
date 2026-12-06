@@ -10,8 +10,13 @@ import type {
 	OrganizationAnalytics,
 	UsageBot,
 } from "@orcai/schema";
-import type { ReadRevision, SpiceDbService } from "@orcai/spice-db";
+import type {
+	ReadRevision,
+	SpiceDbError,
+	SpiceDbService,
+} from "@orcai/spice-db";
 import { and, count, eq, gte, type SQL, sql } from "drizzle-orm";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -272,7 +277,11 @@ export const organizationAnalytics = ({
 		userId: UserId;
 		zedToken?: ReadRevision;
 	};
-}): Effect.Effect<OrganizationAnalytics, unknown, DB | SpiceDbService> =>
+}): Effect.Effect<
+	OrganizationAnalytics,
+	EffectDrizzleQueryError | SpiceDbError,
+	DB | SpiceDbService
+> =>
 	Effect.gen(function* () {
 		const db = yield* DB;
 		const from = yield* range(days);
@@ -389,7 +398,7 @@ export const instanceAnalytics = ({
 	days,
 }: {
 	days: AnalyticsDays;
-}): Effect.Effect<InstanceAnalytics, unknown, DB> =>
+}): Effect.Effect<InstanceAnalytics, EffectDrizzleQueryError, DB> =>
 	Effect.gen(function* () {
 		const db = yield* DB;
 		const from = yield* range(days);
