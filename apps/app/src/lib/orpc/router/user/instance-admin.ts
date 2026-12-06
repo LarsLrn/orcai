@@ -7,6 +7,8 @@ import {
 } from "@orcai/db";
 import type { InstanceUserSortKey } from "@orcai/schema";
 import { desc, eq, ilike, or } from "drizzle-orm";
+import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { resetTwoFactor } from "@/lib/auth/two-factor-reset";
 import { setInstanceRole } from "@/lib/instance/instance-role-change";
 import {
@@ -15,6 +17,7 @@ import {
 	unbanAccount,
 } from "@/lib/organizations/organization-membership";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireInstanceAdminMiddleware } from "@/lib/orpc/middlewares/auth";
 import { literalSearch } from "@/lib/utils/literal-search";
 import { instanceUserColumns } from "./instance-user-columns";
@@ -61,17 +64,26 @@ const listAllUsers = authed.user.listAll
 				.where(whereClause),
 			input,
 			orderBy,
-		);
+		).pipe(Effect.orDie);
 	});
 
 const banUser = authed.user.ban
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* banAccount({
 			userId: input.userId,
 			reason: input.reason,
 			actorId: context.auth.user.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
@@ -80,11 +92,19 @@ const banUser = authed.user.ban
 
 const unbanUser = authed.user.unban
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* unbanAccount({
 			userId: input.userId,
 			actorId: context.auth.user.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
@@ -93,11 +113,19 @@ const unbanUser = authed.user.unban
 
 const resetUserTwoFactor = authed.user.resetTwoFactor
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* resetTwoFactor({
 			userId: input.userId,
 			actorId: context.auth.user.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
@@ -106,12 +134,21 @@ const resetUserTwoFactor = authed.user.resetTwoFactor
 
 const setUserInstanceRole = authed.user.setInstanceRole
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		yield* setInstanceRole({
 			userId: input.userId,
 			role: input.role,
 			actorId: context.auth.user.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
@@ -120,12 +157,21 @@ const setUserInstanceRole = authed.user.setInstanceRole
 
 const deleteUsers = authed.user.delete
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const deletedCount = yield* deleteAccounts({
 			userIds: input.userIds,
 			receivers: input.receivers,
 			actorId: context.auth.user.id,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 
 		return {
 			success: true,
