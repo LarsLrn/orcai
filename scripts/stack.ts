@@ -67,9 +67,11 @@
  */
 
 import {
+	closeSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -1010,6 +1012,52 @@ async function removeContainers(names: string[]): Promise<void> {
 	).exited;
 }
 
+/**
+ * Both streams of a container Playwright ran without `--rm`, once it has
+ * stopped, so an abrupt end of Playwright still keeps its shutdown. Best
+ * effort: a failure is reported and the run goes on.
+ */
+async function saveContainerLog(
+	container: string,
+	name: string,
+): Promise<void> {
+	try {
+		await Bun.spawn(
+			[
+				"docker",
+				"stop",
+				container,
+			],
+			{
+				stdout: "ignore",
+				stderr: "ignore",
+			},
+		).exited;
+		const file = openSync(path.join(e2eLogDir, `${name}.log`), "w");
+		try {
+			const exitCode = await Bun.spawn(
+				[
+					"docker",
+					"logs",
+					"--timestamps",
+					container,
+				],
+				{
+					stdout: file,
+					stderr: file,
+				},
+			).exited;
+			// Docker's own message is in the file.
+			if (exitCode !== 0)
+				throw new Error(`docker logs exited with code ${String(exitCode)}`);
+		} finally {
+			closeSync(file);
+		}
+	} catch (error) {
+		log(`Could not save the ${name} log: ${String(error)}`);
+	}
+}
+
 async function runE2e(options: Options, env: Env): Promise<number> {
 	const pipeline = options.flags.has("pipeline");
 	// No-op once this Playwright version's browser is in the shared cache.
@@ -1136,11 +1184,15 @@ async function runE2e(options: Options, env: Env): Promise<number> {
 			path.join(repoRoot, "apps", "e2e"),
 		);
 	} finally {
-		await removeContainers(containers);
-		rmSync(containerEnvDir, {
-			recursive: true,
-			force: true,
-		});
+		try {
+			if (pipeline) await saveContainerLog(images.workers, "workers");
+		} finally {
+			await removeContainers(containers);
+			rmSync(containerEnvDir, {
+				recursive: true,
+				force: true,
+			});
+		}
 	}
 	if (playwright !== 0 && !interrupted) await saveStackLogs(options, env);
 	if (interrupted || options.flags.has("no-integration")) return playwright;
