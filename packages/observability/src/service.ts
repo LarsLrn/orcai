@@ -2,6 +2,12 @@ import * as NodeSdk from "@effect/opentelemetry/NodeSdk";
 import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
 import * as Resource from "@effect/opentelemetry/Resource";
 import { context, metrics, propagation, trace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+	CompositePropagator,
+	W3CBaggagePropagator,
+	W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
@@ -22,8 +28,7 @@ import {
 import {
 	BatchSpanProcessor,
 	type SpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+} from "@opentelemetry/sdk-trace";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,8 +56,18 @@ class OtelMeterProvider extends Context.Service<
 const GlobalTracerProviderLive = Layer.effectDiscard(
 	Effect.acquireRelease(
 		Effect.gen(function* () {
-			const provider = yield* OtelTracer.OtelTracerProvider;
-			if (provider instanceof NodeTracerProvider) provider.register();
+			trace.setGlobalTracerProvider(yield* OtelTracer.OtelTracerProvider);
+			context.setGlobalContextManager(
+				new AsyncLocalStorageContextManager().enable(),
+			);
+			propagation.setGlobalPropagator(
+				new CompositePropagator({
+					propagators: [
+						new W3CTraceContextPropagator(),
+						new W3CBaggagePropagator(),
+					],
+				}),
+			);
 		}),
 		() =>
 			Effect.sync(() => {
@@ -156,7 +171,9 @@ export const makeObservabilityLayer = (
 	return makeLayer({
 		serviceName: config.serviceName,
 		serviceVersion: config.serviceVersion,
-		spanProcessor: new BatchSpanProcessor(new OTLPTraceExporter()),
+		spanProcessor: new BatchSpanProcessor({
+			exporter: new OTLPTraceExporter(),
+		}),
 		logRecordProcessor: new BatchLogRecordProcessor({
 			exporter: new OTLPLogExporter(),
 		}),

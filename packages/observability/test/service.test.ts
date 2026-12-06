@@ -12,7 +12,7 @@ import {
 import {
 	InMemorySpanExporter,
 	SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import { makeLayer } from "../src/service";
@@ -24,7 +24,9 @@ const makeHarness = () => {
 	const metricExporter = new InMemoryMetricExporter(
 		AggregationTemporality.CUMULATIVE,
 	);
-	const spanProcessor = new SimpleSpanProcessor(spanExporter);
+	const spanProcessor = new SimpleSpanProcessor({
+		exporter: spanExporter,
+	});
 	const logRecordProcessor = new SimpleLogRecordProcessor({
 		exporter: logExporter,
 	});
