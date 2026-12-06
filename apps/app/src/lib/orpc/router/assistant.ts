@@ -1,5 +1,6 @@
 import { DB, dbSchema, pageOf } from "@orcai/db";
 import { and, desc, eq } from "drizzle-orm";
+import * as Effect from "effect/Effect";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import { insertChat } from "@/lib/chats/chat-lifecycle";
 import { authed } from "@/lib/orpc/implementation/authed";
@@ -26,12 +27,13 @@ const listAssistantConversations = authed.assistant.list
 				desc(dbSchema.chat.updatedAt),
 				desc(dbSchema.chat.id),
 			],
-		);
+		).pipe(Effect.orDie);
 	});
 
 const createAssistantConversation = authed.assistant.create
 	.use(requireOrganization())
 	.effect(function* ({ context }) {
+		// Without a bot, nothing can be missing.
 		const { result: chat } = yield* writeRelationships(
 			{
 				organizationIds: [],
@@ -43,7 +45,7 @@ const createAssistantConversation = authed.assistant.create
 				botId: null,
 				config: {},
 			}),
-		);
+		).pipe(Effect.orDie);
 
 		return {
 			data: chat,
