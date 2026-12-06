@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { ChatId, ChatMessageId, ModelId, ProviderId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import type { ChatConfig, ChatConfigPatch } from "@orcai/schema";
-import { rejection } from "@orcai/testing";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
@@ -486,7 +485,9 @@ describe("chat pins", () => {
 			).toMatchObject({
 				reason: "PERMISSION_DENIED",
 			});
-			expect(await rejection(pin(owner, conversation, true))).toMatchObject({
+			expect(
+				await domainRejection(pin(owner, conversation, true)),
+			).toMatchObject({
 				reason: "ASSISTANT_CONVERSATION_IMMUTABLE",
 			});
 		},
@@ -622,7 +623,7 @@ describe("a chat's model and provider", () => {
 			const model = await addModel(provider.id);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					create({
 						providerId: search.id,
 					}),
@@ -631,7 +632,7 @@ describe("a chat's model and provider", () => {
 				reason: "PROVIDER_PURPOSE_MISMATCH",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					create({
 						providerId: search.id,
 						modelId: model.id,
@@ -642,7 +643,7 @@ describe("a chat's model and provider", () => {
 			});
 
 			expect(
-				await rejection(
+				await domainRejection(
 					create({
 						providerId: provider.id,
 						modelId: crypto.randomUUID() as ModelId,
@@ -655,7 +656,7 @@ describe("a chat's model and provider", () => {
 			const foreignProvider = await elsewhere.addProvider("openai-compatible");
 			const foreignModel = await elsewhere.addModel(foreignProvider.id);
 			expect(
-				await rejection(
+				await domainRejection(
 					create({
 						providerId: provider.id,
 						modelId: foreignModel.id,
@@ -665,7 +666,7 @@ describe("a chat's model and provider", () => {
 				reason: "MODEL_NOT_FOUND",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					create({
 						providerId: foreignProvider.id,
 					}),
@@ -686,7 +687,7 @@ describe("a chat's model and provider", () => {
 			const other = await addProvider("openai-compatible");
 			const target = await chat();
 			expect(
-				await rejection(
+				await domainRejection(
 					update(target.id, {
 						providerId: other.id,
 						modelId: model.id,
@@ -696,7 +697,7 @@ describe("a chat's model and provider", () => {
 				reason: "MODEL_PROVIDER_MISMATCH",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					update(target.id, {
 						providerId: search.id,
 					}),

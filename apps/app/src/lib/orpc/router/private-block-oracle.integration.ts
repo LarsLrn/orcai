@@ -2,21 +2,21 @@
 import { expect, test } from "bun:test";
 import type { BlockId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import type { ORPCError } from "@orpc/client";
+import { rejection } from "@orcai/testing";
+import { ORPCError } from "@orpc/client";
 import { eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import { mapEffectErrors } from "@/lib/orpc/implementation/error-mapping";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
 
 const { run, organizationWith, caller } = appIntegration();
 
 /** The refusal as a client receives it; the HTTP status follows the code. */
-const publicRefusal = (error: unknown) =>
-	run(mapEffectErrors(Effect.fail(error))).then(
-		() => undefined,
-		(mapped: ORPCError<string, unknown>) => mapped.toJSON(),
-	);
+const publicRefusal = async (operation: Promise<unknown>) => {
+	const error = await rejection(operation);
+	if (!(error instanceof ORPCError)) throw error;
+	return error.toJSON();
+};
 
 const botsNamed = (name: string) =>
 	run(
@@ -102,23 +102,21 @@ test(
 					),
 			).toBe(true);
 			const name = `Oracle ${crypto.randomUUID()}`;
-			const error = await other
-				.call(outsider, (o) =>
-					p.bot.save(
-						{
-							name,
-							description: "Integration bot",
-							status: "draft",
-							behaviourId: id,
-						},
-						o,
+			errors.push(
+				await publicRefusal(
+					other.call(outsider, (o) =>
+						p.bot.save(
+							{
+								name,
+								description: "Integration bot",
+								status: "draft",
+								behaviourId: id,
+							},
+							o,
+						),
 					),
-				)
-				.then(
-					() => undefined,
-					(e: unknown) => e,
-				);
-			errors.push(await publicRefusal(error));
+				),
+			);
 			expect(await botsNamed(name)).toEqual([]);
 		}
 		expect(errors[0]).toMatchObject({
@@ -165,22 +163,25 @@ test(
 				o,
 			),
 		);
-		const error = await call(owner, (o) =>
-			p.bot.save(
-				{
-					name: `Wrong type ${crypto.randomUUID()}`,
-					description: "Integration bot",
-					status: "draft",
-					behaviourId: repository.id,
-				},
-				o,
+		expect(
+			await publicRefusal(
+				call(owner, (o) =>
+					p.bot.save(
+						{
+							name: `Wrong type ${crypto.randomUUID()}`,
+							description: "Integration bot",
+							status: "draft",
+							behaviourId: repository.id,
+						},
+						o,
+					),
+				),
 			),
-		).then(
-			() => undefined,
-			(e: unknown) => e,
-		);
-		expect(error).toMatchObject({
-			reason: "BEHAVIOUR_BLOCK_TYPE_INVALID",
+		).toMatchObject({
+			code: "BAD_REQUEST",
+			data: {
+				reason: "BEHAVIOUR_BLOCK_TYPE_INVALID",
+			},
 		});
 	},
 	TIMEOUT,
