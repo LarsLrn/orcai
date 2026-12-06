@@ -12,7 +12,6 @@ import {
 	createOrganization,
 	createUser,
 	reasonOf,
-	rejection,
 	rolledBack,
 } from "@orcai/testing";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
@@ -178,7 +177,7 @@ describe("adding a chat upload to the Library", () => {
 
 			for (const { actor, assetId, zedToken } of uploads) {
 				expect(
-					await rejection(addToLibrary(actor, assetId, zedToken)),
+					await domainRejection(addToLibrary(actor, assetId, zedToken)),
 				).toMatchObject({
 					reason: "PERMISSION_DENIED",
 				});
@@ -1040,7 +1039,7 @@ describe("handing one item over", () => {
 			]) {
 				expect((await offersHandOver(actor, content)).bot).toBe(false);
 				expect(
-					await rejection(handOver(actor, bot, receiver.user.id)),
+					await domainRejection(handOver(actor, bot, receiver.user.id)),
 				).toMatchObject({
 					reason: "PERMISSION_DENIED",
 				});
@@ -1078,7 +1077,7 @@ describe("handing one item over", () => {
 
 			expect((await offersHandOver(away, content)).bot).toBe(false);
 			expect(
-				await rejection(
+				await domainRejection(
 					handOver(
 						away,
 						{
@@ -1130,7 +1129,7 @@ describe("handing one item over", () => {
 				);
 
 			expect(
-				await rejection(handOver(owner, bot, viewer.user.id)),
+				await domainRejection(handOver(owner, bot, viewer.user.id)),
 			).toMatchObject({
 				reason: "RECEIVER_NOT_ELIGIBLE",
 			});
@@ -1150,7 +1149,7 @@ describe("handing one item over", () => {
 				}),
 			);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						handOverItem({
 							resource: bot,
@@ -1426,7 +1425,7 @@ describe("reading what members own", () => {
 					),
 				);
 
-			expect(await rejection(receiversOf(other))).toMatchObject({
+			expect(await domainRejection(receiversOf(other))).toMatchObject({
 				reason: "PERMISSION_DENIED",
 			});
 			expect((await receiversOf(owner)).data.map((user) => user.id)).toEqual([

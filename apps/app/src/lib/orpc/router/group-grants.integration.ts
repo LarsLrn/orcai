@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { BlockId, BotId, GroupId, UserId } from "@orcai/core";
 import type { ResourceGrantRole } from "@orcai/schema";
-import { rejection } from "@orcai/testing";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	outcomeOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
@@ -399,7 +399,7 @@ describe("group grants", () => {
 				`group:system:${o.allMembersGroupId}`,
 			]);
 			expect(
-				await rejection(
+				await domainRejection(
 					o.grant(
 						outsiderBlock,
 						[
@@ -527,7 +527,7 @@ describe("group grants", () => {
 
 			const stranger = crypto.randomUUID() as UserId;
 			expect(
-				await rejection(
+				await domainRejection(
 					o.grant(
 						blockId,
 						[
@@ -576,7 +576,7 @@ describe("group grants", () => {
 			// Each principal passes the precheck; only the transaction sees that
 			// the batch demotes the last manager.
 			expect(
-				await rejection(
+				await domainRejection(
 					o.grant(
 						blockId,
 						[
