@@ -28,9 +28,19 @@ const isCI = Boolean(process.env.CI);
 const isPipeline = Boolean(process.env.E2E_PIPELINE);
 // The production images on the host network, so they reach the stack and the
 // mock inference server on loopback. Each container is named after its image.
-const container = (image: string, args: string[] = []) =>
+// A kept container's log is saved by `bun run stack e2e`, which removes it.
+const container = (
+	image: string,
+	{
+		args = [],
+		keep = false,
+	}: {
+		args?: string[];
+		keep?: boolean;
+	} = {},
+) =>
 	[
-		"docker run --rm --init --network host",
+		`docker run${keep ? "" : " --rm"} --init --network host`,
 		`--env-file ${process.env.E2E_CONTAINER_ENV_FILE as string}`,
 		...args,
 		`--name ${image} ${image}`,
@@ -134,7 +144,9 @@ export default defineConfig({
 			? [
 					// Ready once every queue exists and every worker is registered.
 					{
-						command: container(process.env.E2E_WORKERS_IMAGE as string),
+						command: container(process.env.E2E_WORKERS_IMAGE as string, {
+							keep: true,
+						}),
 						wait: {
 							stdout: /background workers started/,
 						},
@@ -148,9 +160,11 @@ export default defineConfig({
 					// The docs site the assistant reads (`WEB_INTERNAL_URL`); it needs
 					// no stack services. A running `bun run stack web` is reused.
 					{
-						command: container(process.env.E2E_WEB_IMAGE as string, [
-							`--env PORT=${process.env.WEB_PORT as string}`,
-						]),
+						command: container(process.env.E2E_WEB_IMAGE as string, {
+							args: [
+								`--env PORT=${process.env.WEB_PORT as string}`,
+							],
+						}),
 						url: `${docsURL}/llms.txt`,
 						reuseExistingServer: true,
 						timeout: 60_000,
