@@ -451,11 +451,16 @@ test("questions: picking a quiz answer leaves the conversation where it is", asy
 	const answer = card.getByText("Second 10", {
 		exact: true,
 	});
+	await expect(answer).toBeVisible();
+	await turnFinished(page);
 	await answer.scrollIntoViewIfNeeded();
 	const viewport = page.getByLabel(message("message_scroller_viewport_label"));
 	const scrollTop = () => viewport.evaluate((element) => element.scrollTop);
 	const before = await scrollTop();
-	await answer.click();
+	// Playwright's first click retry, as while the reply fades in, aligns the answer to the viewport's end.
+	await answer.click({
+		scroll: "none",
+	});
 
 	await expect(option(card, "radio", "Second 10")).toBeChecked();
 	expect(await scrollTop()).toBe(before);
