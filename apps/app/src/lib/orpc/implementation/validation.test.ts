@@ -3,7 +3,19 @@ import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { onError, os } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { z } from "zod/v4";
-import { describeValidationFailure, errorStatusMap } from "./validation";
+import { installZodErrorMap } from "@/lib/errors/zod-error-map";
+import { withLocale } from "@/lib/locale/with-locale";
+import { m } from "@/paraglide/messages";
+import { describeValidationFailure, errorStatuses } from "./validation";
+
+installZodErrorMap();
+
+type ErrorBody = {
+	code: string;
+	data?: {
+		fieldErrors?: Record<string, string[]>;
+	};
+};
 
 const router = {
 	echo: os
@@ -29,7 +41,7 @@ const handlers = [
 			clientInterceptors: [
 				onError(describeValidationFailure),
 			],
-			errorStatusMap,
+			errorStatuses,
 		}),
 		body: (name: string) =>
 			JSON.stringify({
@@ -37,6 +49,12 @@ const handlers = [
 					name,
 				},
 			}),
+		error: (decoded: unknown) =>
+			(
+				decoded as {
+					json: ErrorBody;
+				}
+			).json,
 	},
 	{
 		name: "openapi",
@@ -44,28 +62,31 @@ const handlers = [
 			clientInterceptors: [
 				onError(describeValidationFailure),
 			],
-			errorStatusMap,
+			errorStatuses,
 		}),
 		body: (name: string) =>
 			JSON.stringify({
 				name,
 			}),
+		error: (decoded: unknown) => decoded as ErrorBody,
 	},
 ];
 
-describe.each(handlers)("$name handler", ({ handler, body }) => {
+describe.each(handlers)("$name handler", ({ handler, body, error }) => {
 	const echo = async (name: string) => {
-		const { response } = await handler.handle(
-			new Request("http://localhost/echo", {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
+		const { response } = await withLocale("de", () =>
+			handler.handle(
+				new Request("http://localhost/echo", {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+					},
+					body: body(name),
+				}),
+				{
+					context: {},
 				},
-				body: body(name),
-			}),
-			{
-				context: {},
-			},
+			),
 		);
 		if (!response) throw new Error("no procedure matched");
 		const text = await response.text();
@@ -75,12 +96,22 @@ describe.each(handlers)("$name handler", ({ handler, body }) => {
 		};
 	};
 
-	test("answers a rejected input with 400 and the failing field", async () => {
+	test("answers a rejected input with 400 and the failing field in the request's language", async () => {
 		const { status, text } = await echo("long");
+		const failure = error(JSON.parse(text));
 
 		expect(status).toBe(400);
-		expect(text).toContain("INPUT_VALIDATION_FAILED");
-		expect(text).toContain("name");
+		expect(failure.code).toBe("INPUT_VALIDATION_FAILED");
+		expect(failure.data?.fieldErrors?.name).toEqual([
+			m.error_validation_string_too_big(
+				{
+					maximum: 3,
+				},
+				{
+					locale: "de",
+				},
+			),
+		]);
 	});
 
 	test("answers a rejected output with 500", async () => {

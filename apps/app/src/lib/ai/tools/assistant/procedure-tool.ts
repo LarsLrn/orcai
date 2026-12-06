@@ -1,4 +1,4 @@
-import { COMMON_ERROR_STATUS_MAP, ORPCError } from "@orpc/client";
+import { COMMON_ERROR_STATUSES, ORPCError } from "@orpc/client";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import {
@@ -110,7 +110,7 @@ export const callProcedure = <A, E>(
 	);
 
 const statusOf = (code: string): number | undefined =>
-	(COMMON_ERROR_STATUS_MAP as Record<string, number>)[code];
+	(COMMON_ERROR_STATUSES as Record<string, number>)[code];
 
 /** A failure that proves the server turned the change down; a timeout or a closed request does not. */
 const isRejection = (error: unknown) => {
