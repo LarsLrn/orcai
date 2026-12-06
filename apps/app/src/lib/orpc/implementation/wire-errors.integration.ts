@@ -1919,3 +1919,273 @@ describe.each([
 		);
 	},
 );
+
+describe("a failed chat, bot or activity handler", () => {
+	/** An error a handler declared, as a client receives it. */
+	const declaredAnswer = (
+		status: number,
+		code: string,
+		message: string,
+		data: Record<string, unknown>,
+	) => ({
+		status,
+		error: {
+			defined: true,
+			code,
+			message,
+			data,
+		},
+		logged: [
+			`${status < 500 ? "Info" : "Error"} ORPC procedure failed`,
+		],
+	});
+
+	/** Services whose SpiceDB answers the organisation checks but cannot be reached for chats. */
+	const chatChecksDown = (services: Services) => {
+		const { spice } = Context.get(services, SpiceDbService);
+		return Context.add(services, SpiceDbService, {
+			spice: new Proxy(spice, {
+				get: (target, key, receiver) =>
+					key === "checkBulkPermissions"
+						? (request: v1.CheckBulkPermissionsRequest) =>
+								request.items.some(
+									(item) => item.resource?.objectType === "chat",
+								)
+									? unreachable.checkBulkPermissions(request)
+									: target.checkBulkPermissions(request)
+						: Reflect.get(target, key, receiver),
+			}),
+		});
+	};
+
+	/** A new Assistant conversation of `actor`'s, and a context that reads it. */
+	const conversationOf = async (
+		contextOf: Awaited<ReturnType<typeof setup>>["contextOf"],
+		actor: Actor,
+	) => {
+		const { data, meta } = await run(
+			procedures.assistant.create(
+				{},
+				{
+					context: await contextOf(actor),
+				},
+			),
+		);
+		return {
+			conversation: data,
+			context: await contextOf(actor, {
+				zedToken: meta?.zedToken,
+			}),
+		};
+	};
+
+	describe.each([
+		"rpc",
+		"openapi",
+	] as const)("over %s", (transport) => {
+		test(
+			"answers its domain errors with reason and data",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const { conversation, context } = await conversationOf(
+					contextOf,
+					admin,
+				);
+				const missing = crypto.randomUUID();
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "chat/update",
+							openapi: {
+								method: "PUT",
+								path: `/chats/${conversation.id}`,
+							},
+							input: {
+								id: conversation.id,
+								config: {
+									temperature: 1,
+								},
+							},
+						},
+						context,
+					),
+				).toEqual(
+					declaredAnswer(400, "BAD_REQUEST", "Bad request.", {
+						reason: "ASSISTANT_CONVERSATION_IMMUTABLE",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "chatMessage/find",
+							openapi: {
+								method: "GET",
+								path: `/chats/${conversation.id}/messages/${missing}`,
+							},
+							input: {
+								chatId: conversation.id,
+								id: missing,
+							},
+						},
+						context,
+					),
+				).toEqual(
+					declaredAnswer(404, "NOT_FOUND", "Resource not found.", {
+						reason: "CHAT_MESSAGE_NOT_FOUND",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "chat/create",
+							openapi: {
+								method: "POST",
+								path: "/chats",
+							},
+							input: {
+								title: "Chat",
+								botId: missing,
+							},
+						},
+						context,
+					),
+				).toEqual(
+					declaredAnswer(403, "FORBIDDEN", "Forbidden access.", {
+						reason: "RESOURCE_NOT_USABLE_IN_ORGANIZATION",
+						allowed: false,
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "activity/dismissRun",
+							openapi: {
+								method: "POST",
+								path: `/activity/runs/${missing}/dismiss`,
+							},
+							input: {
+								runId: missing,
+							},
+						},
+						context,
+					),
+				).toEqual(
+					declaredAnswer(404, "NOT_FOUND", "Resource not found.", {
+						reason: "ACTIVITY_RUN_NOT_FOUND",
+					}),
+				);
+				logged.length = 0;
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "chat/list",
+							openapi: {
+								method: "GET",
+								path: "/chats",
+							},
+							input: {},
+						},
+						await contextOf(admin, {
+							zedToken: context.meta?.zedToken,
+							services: chatChecksDown,
+						}),
+					),
+				).toEqual(
+					declaredAnswer(503, "SERVICE_UNAVAILABLE", "Service unavailable.", {
+						reason: "PERMISSIONS_UNAVAILABLE",
+					}),
+				);
+			},
+			TIMEOUT,
+		);
+	});
+
+	test(
+		"reaches the Assistant with its reason and the server's message",
+		async () => {
+			const { contextOf, admin } = await setup();
+			const { conversation, context } = await conversationOf(contextOf, admin);
+			const read = async (call: Promise<unknown>) => {
+				const error = await rejection(call);
+				return {
+					error: error instanceof ORPCError ? error.toJSON() : error,
+					text: toolErrorText(error),
+				};
+			};
+			const { data: draft, meta } = await run(
+				procedures.bot.save(
+					{
+						name: `Bot ${crypto.randomUUID()}`,
+						description: "Draft",
+						status: "draft",
+					},
+					{
+						context,
+					},
+				),
+			);
+
+			expect(
+				await read(
+					run(
+						procedures.bot.publish(
+							{
+								id: draft.id,
+							},
+							{
+								context: await contextOf(admin, {
+									zedToken: meta?.zedToken,
+								}),
+							},
+						),
+					),
+				),
+			).toEqual({
+				error: {
+					defined: true,
+					code: "BAD_REQUEST",
+					message: "Bad request.",
+					data: {
+						reason: "BOT_BEHAVIOUR_BLOCK_REQUIRED",
+					},
+				},
+				text: "BOT_BEHAVIOUR_BLOCK_REQUIRED: The bot needs a published behaviour.",
+			});
+			expect(
+				await read(
+					run(
+						procedures.chat.branch(
+							{
+								chatId: conversation.id,
+								messageId: crypto.randomUUID(),
+							},
+							{
+								context,
+							},
+						),
+					),
+				),
+			).toEqual({
+				error: {
+					defined: true,
+					code: "BAD_REQUEST",
+					message: "Bad request.",
+					data: {
+						reason: "ASSISTANT_CONVERSATION_IMMUTABLE",
+					},
+				},
+				text: "ASSISTANT_CONVERSATION_IMMUTABLE: Assistant conversations can only be renamed or deleted",
+			});
+		},
+		TIMEOUT,
+	);
+});
