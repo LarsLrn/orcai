@@ -641,7 +641,7 @@ describe("removing a member", () => {
 								),
 							)
 						: removeMember(actor, userIds, receiverId);
-				expect(await rejection(attempt)).toMatchObject({
+				expect(await domainRejection(attempt)).toMatchObject({
 					reason: "RECEIVER_NOT_ELIGIBLE",
 				});
 			}

@@ -1,6 +1,7 @@
 import { enqueueNotification } from "@orcai/notifications";
 import { localeSchema } from "@orcai/schema";
 import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
 import { AppConfigService } from "@/lib/effect/services/config";
 import { instanceHealth } from "@/lib/health/health";
 import { authed } from "@/lib/orpc/implementation/authed";
@@ -32,7 +33,7 @@ const sendTestEmail = authed.health.sendTestEmail
 			},
 			// One per admin per minute, however often or concurrently they ask.
 			`instance.test-email:${user.id}:${Math.floor(now / TEST_EMAIL_WINDOW_MS)}`,
-		);
+		).pipe(Effect.orDie);
 
 		return {
 			queued,

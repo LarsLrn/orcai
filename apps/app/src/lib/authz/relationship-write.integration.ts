@@ -16,6 +16,7 @@ import {
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	appIntegration,
+	domainErrorOf,
 	failingWritesAbout,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
@@ -343,7 +344,7 @@ describe("group membership", () => {
 							await procedureOptions(admin, zedToken),
 						),
 					).catch((error: unknown) => {
-						rejection = error;
+						rejection = domainErrorOf(error);
 					}),
 			);
 			expect(rejection).toMatchObject({

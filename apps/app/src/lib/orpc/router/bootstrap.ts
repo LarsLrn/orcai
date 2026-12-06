@@ -1,11 +1,13 @@
 import { INSTANCE_ADMIN_ROLE, normalizeEmail } from "@orcai/core";
-import { DB, dbSchema } from "@orcai/db";
+import { DB, dbSchema, uniqueViolationConstraint } from "@orcai/db";
 import { count, eq, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { BetterAuth } from "@/lib/auth/better-auth";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { insertOrganization } from "@/lib/organizations/organization-lifecycle";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { os } from "@/lib/orpc/implementation/os";
 
 const toCount = (value: number | string | bigint | null | undefined) =>
@@ -53,7 +55,7 @@ const getInitializedState = (db: { select: typeof DB.Service.select }) =>
 
 const getBootstrapStatus = os.bootstrap.status.effect(function* () {
 	const db = yield* DB;
-	const initialized = yield* getInitializedState(db);
+	const initialized = yield* getInitializedState(db).pipe(Effect.orDie);
 
 	return {
 		data: {
@@ -64,6 +66,7 @@ const getBootstrapStatus = os.bootstrap.status.effect(function* () {
 
 const initializeBootstrap = os.bootstrap.initialize.effect(function* ({
 	input,
+	errors,
 }) {
 	const db = yield* DB;
 	const auth = yield* BetterAuth;
@@ -126,7 +129,21 @@ const initializeBootstrap = os.bootstrap.initialize.effect(function* ({
 				})
 				.returning({
 					id: dbSchema.user.id,
-				});
+				})
+				.pipe(
+					// A sign-up between the check above and this insert.
+					Effect.catchIf(
+						(error) => uniqueViolationConstraint(error) === "user_email_unique",
+						(cause) =>
+							Effect.fail(
+								new AppErrors.ConflictError({
+									reason: "ALREADY_EXISTS",
+									message: "A user with this email already exists.",
+									cause,
+								}),
+							),
+					),
+				);
 
 			const user = yield* Effect.fromNullishOr(newUser).pipe(
 				Effect.mapError(
@@ -161,6 +178,14 @@ const initializeBootstrap = os.bootstrap.initialize.effect(function* ({
 				organizationId: organization.id,
 			};
 		}),
+	).pipe(
+		Effect.catchTags(
+			Struct.pick(declaredErrors(errors), [
+				"BadRequestError",
+				"ConflictError",
+			]),
+			Effect.die,
+		),
 	);
 
 	initializedCache = true;
