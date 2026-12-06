@@ -662,7 +662,7 @@ describe.each([
 			).toEqual({
 				status: 503,
 				error: {
-					defined: false,
+					defined: true,
 					code: "SERVICE_UNAVAILABLE",
 					message: "Service Unavailable",
 					data: {
@@ -707,7 +707,7 @@ describe.each([
 				expect(await answer(transport, call, context)).toEqual({
 					status: 503,
 					error: {
-						defined: false,
+						defined: true,
 						code: "SERVICE_UNAVAILABLE",
 						message: "Service Unavailable",
 						data: {
