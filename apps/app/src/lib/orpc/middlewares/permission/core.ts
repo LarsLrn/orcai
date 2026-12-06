@@ -3,6 +3,7 @@ import { checkEntityPermission } from "@orcai/spice-db";
 import { os } from "@orpc/server";
 import * as Effect from "effect/Effect";
 import { permissionDenied } from "@/lib/authz/permission-denied";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import type { AuthContext } from "@/lib/orpc/middlewares/auth";
 import type { CheckPermissionInputFor } from "./types";
@@ -28,4 +29,5 @@ export const requirePermission = <Entity extends AuthzEntityType>(
 			() => permissionDenied(check),
 		),
 		Effect.asVoid,
+		withPermissionsUnavailable,
 	);
