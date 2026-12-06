@@ -7,6 +7,8 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -144,7 +146,9 @@ describe("two instance admins acting on each other at once", () => {
 					"rejected",
 				]);
 				expect(
-					outcomes.find((result) => result.status === "rejected")?.reason,
+					domainErrorOf(
+						outcomes.find((result) => result.status === "rejected")?.reason,
+					),
 				).toMatchObject({
 					reason: "INSTANCE_ADMIN_REQUIRED",
 				});
@@ -189,12 +193,11 @@ describe("unbanning", () => {
 			await run(await actions.ban(second, member));
 			await run(await actions.ban(second, first));
 
-			expect(
-				await unban(first, member.user.id).then(
-					() => undefined,
-					(error: { reason?: string }) => error.reason,
-				),
-			).toBe("INSTANCE_ADMIN_REQUIRED");
+			expect(await domainRejection(unban(first, member.user.id))).toMatchObject(
+				{
+					reason: "INSTANCE_ADMIN_REQUIRED",
+				},
+			);
 			expect(
 				await standing([
 					member,
@@ -212,11 +215,10 @@ describe("unbanning", () => {
 				"user",
 			]);
 			expect(
-				await unban(second, crypto.randomUUID()).then(
-					() => undefined,
-					(error: { reason?: string }) => error.reason,
-				),
-			).toBe("USER_NOT_FOUND");
+				await domainRejection(unban(second, crypto.randomUUID())),
+			).toMatchObject({
+				reason: "USER_NOT_FOUND",
+			});
 		},
 		TIMEOUT,
 	);

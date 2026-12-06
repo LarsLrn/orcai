@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { InstanceRole } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import { rejection } from "@orcai/testing";
 import { and, eq, like } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
@@ -153,7 +152,9 @@ describe("user.setInstanceRole", () => {
 			]);
 			const admin = await instanceAdmin(organizationId);
 
-			expect(await rejection(setRole(admin, admin, "user"))).toMatchObject({
+			expect(
+				await domainRejection(setRole(admin, admin, "user")),
+			).toMatchObject({
 				reason: "SELF_INSTANCE_ROLE_CHANGE_FORBIDDEN",
 			});
 			expect(await roleOf(admin)).toBe("admin");

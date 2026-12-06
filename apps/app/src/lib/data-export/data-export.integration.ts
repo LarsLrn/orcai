@@ -34,6 +34,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 import {
@@ -678,7 +679,7 @@ describe("data export", () => {
 					.request({}, await procedureOptions(owner))
 					.pipe(Effect.flip),
 			);
-			expect(second).toMatchObject({
+			expect(domainErrorOf(second)).toMatchObject({
 				_tag: "ConflictError",
 				reason: "DATA_EXPORT_IN_PROGRESS",
 			});
