@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { v1 } from "@authzed/authzed-node";
 import { base } from "@orcai/contracts";
 import { DB, dbSchema } from "@orcai/db";
@@ -18,7 +18,6 @@ import * as Logger from "effect/Logger";
 import { SqlError } from "effect/sql";
 import { z } from "zod/v4";
 import { toolErrorText } from "@/lib/ai/tools/tool-error";
-import { runtime } from "@/lib/effect/runtime";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import { router } from "@/lib/orpc/router";
@@ -42,18 +41,6 @@ const logger = Logger.make(({ logLevel, message }) => {
 
 beforeEach(() => {
 	logged.length = 0;
-});
-
-// The handlers log through the app's runtime, which this file does not start.
-const runFork = spyOn(runtime, "runFork").mockImplementation((effect) => {
-	Effect.runSync(
-		(effect as Effect.Effect<unknown>).pipe(Effect.withLogger(logger)),
-	);
-	return undefined as never;
-});
-
-afterAll(() => {
-	runFork.mockRestore();
 });
 
 let hanging = Promise.withResolvers<void>();
@@ -286,7 +273,13 @@ const setup = async () => {
 			actor,
 			options.zedToken ?? zedToken,
 		);
-		const services = context["effect/context"];
+		const services = Context.add(
+			context["effect/context"],
+			Logger.CurrentLoggers,
+			new Set([
+				logger,
+			]),
+		);
 		const request = {
 			...context,
 			auth: options.signedIn === false ? undefined : context.auth,
