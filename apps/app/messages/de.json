@@ -3080,6 +3080,7 @@
 	"assets_panel_repository_failed_count": "{count} fehlgeschlagen",
 	"assets_panel_repository_preparing": "Assets werden vorbereitet",
 	"assets_panel_repository_ready": "Alle Assets bereit",
+	"editor_bubble_menu_label": "Auswahl formatieren",
 	"editor_colour_blue_option": "Blau",
 	"editor_colour_brown_option": "Braun",
 	"editor_colour_default_option": "Standard",

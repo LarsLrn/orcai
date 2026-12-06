@@ -1,8 +1,10 @@
+import { Toolbar } from "@base-ui/react/toolbar";
 import { type Editor, isTextSelection } from "@tiptap/core";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { useRef, useState } from "react";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages";
 import { NodeSelector, TextAlignSelector, TextButtons } from "./selectors";
 
 export const DefaultBubbleMenu = ({ editor }: { editor: Editor }) => {
@@ -103,9 +105,9 @@ export const DefaultBubbleMenu = ({ editor }: { editor: Editor }) => {
 			}}
 		>
 			<div className="bg-popover relative max-w-[90vw] overflow-hidden rounded-md border shadow-xl">
-				{/* biome-ignore lint/a11y/noStaticElementInteractions: Drag to scroll functionality requires mouse/touch events */}
-				<div
+				<Toolbar.Root
 					ref={scrollContainerRef}
+					aria-label={m.editor_bubble_menu_label()}
 					className={cn(
 						"scrollbar-hide flex h-9 overflow-x-auto rounded-md select-none",
 						"cursor-grab active:cursor-grabbing",
@@ -123,11 +125,11 @@ export const DefaultBubbleMenu = ({ editor }: { editor: Editor }) => {
 					}}
 				>
 					<NodeSelector editor={editor} />
-					<Separator orientation="vertical" />
+					<Toolbar.Separator render={<Separator orientation="vertical" />} />
 					<TextButtons editor={editor} />
-					<Separator orientation="vertical" />
+					<Toolbar.Separator render={<Separator orientation="vertical" />} />
 					<TextAlignSelector editor={editor} />
-				</div>
+				</Toolbar.Root>
 			</div>
 		</BubbleMenu>
 	);

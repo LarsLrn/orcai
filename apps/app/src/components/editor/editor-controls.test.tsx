@@ -39,50 +39,56 @@ const selectedEditor = (content = "<p>Write to the lab</p>") => {
 /** Lets the scroll area and popovers finish measuring. */
 const settle = () => act(() => Promise.resolve());
 
+const toolbar = {
+	name: "toolbar",
+	render: async (editor: Editor) => {
+		render(<EditorToolbar editor={editor} />);
+		await settle();
+	},
+	alignmentTrigger: () => m.editor_control_align_left(),
+	alignmentRole: "menuitem",
+	quote: () => {
+		fireEvent.click(button(m.editor_control_blockquote()));
+	},
+} as const;
+
+const bubbleMenu = {
+	name: "bubble menu",
+	render: async (editor: Editor) => {
+		render(<DefaultBubbleMenu editor={editor} />);
+		act(() => {
+			editor.commands.focus();
+		});
+		await settle();
+	},
+	alignmentTrigger: () => m.editor_toolbar_alignment_tooltip(),
+	alignmentRole: "button",
+	quote: async () => {
+		fireEvent.click(
+			button(
+				m.editor_control_heading({
+					level: 1,
+				}),
+			),
+		);
+		await settle();
+		fireEvent.click(button(m.editor_control_blockquote()));
+	},
+} as const;
+
 const surfaces = [
-	{
-		name: "toolbar",
-		render: async (editor: Editor) => {
-			render(<EditorToolbar editor={editor} />);
-			await settle();
-		},
-		alignmentTrigger: () => m.editor_control_align_left(),
-		alignmentRole: "menuitem",
-		quote: () => {
-			fireEvent.click(button(m.editor_control_blockquote()));
-		},
-	},
-	{
-		name: "bubble menu",
-		render: async (editor: Editor) => {
-			render(<DefaultBubbleMenu editor={editor} />);
-			act(() => {
-				editor.commands.focus();
-			});
-			await settle();
-		},
-		alignmentTrigger: () => m.editor_toolbar_alignment_tooltip(),
-		alignmentRole: "button",
-		quote: async () => {
-			fireEvent.click(
-				button(
-					m.editor_control_heading({
-						level: 1,
-					}),
-				),
-			);
-			await settle();
-			fireEvent.click(button(m.editor_control_blockquote()));
-		},
-	},
-] as const;
+	toolbar,
+	bubbleMenu,
+];
 
 const button = (name: string) =>
 	screen.getByRole("button", {
 		name,
 	});
 
-describe.each(surfaces)("the $name", (surface) => {
+// happy-dom leaves the DOM selection behind the editor, so the bubble menu
+// marks are covered end to end.
+describe("the toolbar", () => {
 	test.each([
 		[
 			"bold",
@@ -106,7 +112,7 @@ describe.each(surfaces)("the $name", (surface) => {
 		],
 	])("toggles %s on the selection", async (mark, label) => {
 		const editor = selectedEditor();
-		await surface.render(editor);
+		await toolbar.render(editor);
 
 		fireEvent.click(button(label()));
 		expect(editor.isActive(mark)).toBe(true);
@@ -116,6 +122,29 @@ describe.each(surfaces)("the $name", (surface) => {
 		expect(editor.isActive(mark)).toBe(false);
 	});
 
+	test("offers no mark or link on a selected formula", async () => {
+		const editor = selectedEditor(
+			'<p>Mass <span data-type="math" latex="E=mc^2"></span> energy</p>',
+		);
+		act(() => {
+			editor.commands.setTextSelection({
+				from: 6,
+				to: 7,
+			});
+		});
+		await toolbar.render(editor);
+
+		for (const label of [
+			m.editor_control_bold(),
+			m.editor_control_code(),
+			m.editor_control_link(),
+		]) {
+			expect(button(label).hasAttribute("disabled")).toBe(true);
+		}
+	});
+});
+
+describe.each(surfaces)("the $name", (surface) => {
 	test.each([
 		[
 			"example.com",
@@ -187,27 +216,6 @@ describe.each(surfaces)("the $name", (surface) => {
 		fireEvent.submit(input);
 
 		expect(editor.isActive("link")).toBe(false);
-	});
-
-	test("offers no mark or link on a selected formula", async () => {
-		const editor = selectedEditor(
-			'<p>Mass <span data-type="math" latex="E=mc^2"></span> energy</p>',
-		);
-		act(() => {
-			editor.commands.setTextSelection({
-				from: 6,
-				to: 7,
-			});
-		});
-		await surface.render(editor);
-
-		for (const label of [
-			m.editor_control_bold(),
-			m.editor_control_code(),
-			m.editor_control_link(),
-		]) {
-			expect(button(label).hasAttribute("disabled")).toBe(true);
-		}
 	});
 
 	test("quotes a heading as a paragraph", async () => {

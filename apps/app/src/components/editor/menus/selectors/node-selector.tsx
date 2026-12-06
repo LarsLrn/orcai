@@ -1,12 +1,14 @@
+import { Toolbar } from "@base-ui/react/toolbar";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 import { controls, headingControls, runControl } from "../../controls";
 
@@ -34,14 +36,18 @@ export const NodeSelector = ({ editor }: { editor: Editor }) => {
 
 	return (
 		<Popover>
-			<PopoverTrigger
-				render={
-					<Button variant="ghost" className="rounded-none">
-						<span className="me-2 text-sm whitespace-nowrap">{name}</span>
-						<ChevronDownIcon className="size-3" />
-					</Button>
-				}
-			/>
+			<Toolbar.Button
+				render={<PopoverTrigger />}
+				className={cn(
+					buttonVariants({
+						variant: "ghost",
+					}),
+					"rounded-none",
+				)}
+			>
+				<span className="me-2 text-sm whitespace-nowrap">{name}</span>
+				<ChevronDownIcon className="size-3" />
+			</Toolbar.Button>
 			<PopoverContent className="w-48 p-1 shadow-xl" align="start">
 				{blockTypes.map((blockType) => (
 					<button
