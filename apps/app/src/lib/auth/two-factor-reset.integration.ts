@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { DB, dbSchema } from "@orcai/db";
-import { rejection } from "@orcai/testing";
 import { and, eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -155,7 +155,7 @@ describe("user.resetTwoFactor", () => {
 			const procedures = await run(Procedures);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.user.resetTwoFactor(
 							{
