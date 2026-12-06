@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { v1 } from "@authzed/authzed-node";
 import { type MeterStep, meteredStep } from "@orcai/ai";
 import type {
 	BotId,
@@ -15,11 +16,17 @@ import type {
 	ModelPrices,
 	OrganizationAnalytics,
 } from "@orcai/schema";
+import { SpiceDbService } from "@orcai/spice-db";
 import { createOrganization, createUser } from "@orcai/testing";
+import { RPCHandler } from "@orpc/server/fetch";
 import { and, eq } from "drizzle-orm";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { removeMembers } from "@/lib/organizations/organization-membership";
+import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
+import { sharedHandlerOptions } from "@/lib/orpc/implementation/handler";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
+import { router } from "@/lib/orpc/router";
 import {
 	type Actor,
 	appIntegration,
@@ -35,6 +42,16 @@ const { call, observe, token } = caller();
 const options = (actor: Actor) => procedureOptions(actor, token());
 
 const DAY_MS = 86_400_000;
+
+const unreachable = v1.NewClient(
+	"unreachable",
+	"127.0.0.1:1",
+	v1.ClientSecurity.INSECURE_PLAINTEXT_CREDENTIALS,
+).promises;
+
+afterAll(() => {
+	unreachable.close();
+});
 
 const usage = (inputTokens: number, outputTokens: number): MeterStep => ({
 	usage: {
@@ -624,6 +641,83 @@ const botUsage = (bots: OrganizationAnalytics["bots"]) =>
 	}));
 
 describe("organization analytics scope", () => {
+	test(
+		"answers 503 PERMISSIONS_UNAVAILABLE when SpiceDB cannot name the bots after the gate let the viewer in",
+		async () => {
+			const org = await meteredOrganization();
+			const bot = await createBot(org.admin);
+			await org.meter({
+				actor: org.admin,
+				botId: bot.id,
+				steps: [
+					usage(7, 3),
+				],
+			});
+			const { context } = await options(org.admin);
+			const services = context["effect/context"];
+			const { spice } = Context.get(services, SpiceDbService);
+			// The organisation check passes; only the bot lookup cannot reach SpiceDB.
+			const botLookupsFail = new Proxy(spice, {
+				get: (target, key, receiver) =>
+					key === "checkBulkPermissions"
+						? (request: v1.CheckBulkPermissionsRequest) =>
+								request.items.some(
+									(item) => item.resource?.objectType === "bot",
+								)
+									? unreachable.checkBulkPermissions(request)
+									: target.checkBulkPermissions(request)
+						: Reflect.get(target, key, receiver),
+			});
+
+			const { response } = await new RPCHandler(
+				router,
+				sharedHandlerOptions(),
+			).handle(
+				new Request("http://localhost/api/rpc/analytics/organization", {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						json: {
+							days: 7,
+						},
+					}),
+				}),
+				{
+					prefix: "/api/rpc",
+					context: {
+						...context,
+						"effect/context": Context.add(services, SpiceDbService, {
+							spice: botLookupsFail,
+						}),
+						"effect/wrap": effectWrap,
+					},
+				},
+			);
+			if (!response) throw new Error("No procedure matched");
+			expect({
+				status: response.status,
+				error: (
+					(await response.json()) as {
+						json: unknown;
+					}
+				).json,
+			}).toEqual({
+				status: 503,
+				error: {
+					defined: true,
+					code: "SERVICE_UNAVAILABLE",
+					message: "Service unavailable.",
+					data: {
+						reason: "PERMISSIONS_UNAVAILABLE",
+					},
+				},
+			});
+		},
+		TIMEOUT,
+	);
+
 	test(
 		"names only the bots the viewer can read and adds up the others as other bots",
 		async () => {

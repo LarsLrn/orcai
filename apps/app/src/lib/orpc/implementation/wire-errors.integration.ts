@@ -30,7 +30,8 @@ import { effectWrap } from "./effect-wrap";
 import { sharedHandlerOptions } from "./handler";
 import type { ORPCContext } from "./os";
 
-const { run, organizationWith, procedureOptions } = appIntegration();
+const { run, organizationWith, procedureOptions, instanceAdmin } =
+	appIntegration();
 
 const procedures = await run(Procedures);
 
@@ -1006,6 +1007,142 @@ describe.each([
 				},
 				logged: [
 					"Error ORPC procedure failed",
+				],
+			});
+		},
+		TIMEOUT,
+	);
+
+	test(
+		"instance and account handlers answer their domain errors with reason and data",
+		async () => {
+			const { contextOf, organizationId, member } = await setup();
+			const operator = await instanceAdmin(organizationId);
+			const context = await contextOf(operator);
+			const missing = crypto.randomUUID();
+
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "instance/user",
+						openapi: {
+							method: "GET",
+							path: `/instance/users/${missing}`,
+						},
+						input: {
+							id: missing,
+						},
+					},
+					context,
+				),
+			).toEqual({
+				status: 404,
+				error: {
+					defined: true,
+					code: "NOT_FOUND",
+					message: "Resource not found.",
+					data: {
+						reason: "USER_NOT_FOUND",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
+				],
+			});
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "instance/addMember",
+						openapi: {
+							method: "POST",
+							path: `/instance/organizations/${organizationId}/members`,
+						},
+						input: {
+							organizationId,
+							userId: member.user.id,
+							role: "member",
+						},
+					},
+					context,
+				),
+			).toEqual({
+				status: 409,
+				error: {
+					defined: true,
+					code: "CONFLICT",
+					message: "Conflict.",
+					data: {
+						reason: "ALREADY_EXISTS",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
+				],
+			});
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "user/ban",
+						openapi: {
+							method: "POST",
+							path: "/users/actions/ban",
+						},
+						input: {
+							userId: operator.user.id,
+						},
+					},
+					context,
+				),
+			).toEqual({
+				status: 400,
+				error: {
+					defined: true,
+					code: "BAD_REQUEST",
+					message: "Bad request.",
+					data: {
+						reason: "SELF_BAN_FORBIDDEN",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
+				],
+			});
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "user/setActiveOrganization",
+						openapi: {
+							method: "POST",
+							path: "/users/actions/set-active-organization",
+						},
+						input: {
+							organizationId: crypto.randomUUID(),
+						},
+					},
+					await contextOf(member),
+				),
+			).toEqual({
+				status: 403,
+				error: {
+					defined: true,
+					code: "FORBIDDEN",
+					message: "Forbidden access.",
+					data: {
+						reason: "PERMISSION_DENIED",
+						allowed: false,
+						entityType: "organization",
+						permission: "read",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
 				],
 			});
 		},
