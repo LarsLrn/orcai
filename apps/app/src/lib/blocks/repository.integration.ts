@@ -37,6 +37,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -370,12 +371,7 @@ describe("chat uploads in repositories", () => {
 					),
 				);
 
-			expect(
-				await link().then(
-					() => undefined,
-					(error: unknown) => error,
-				),
-			).toMatchObject({
+			expect(await domainRejection(link())).toMatchObject({
 				reason: "CHAT_UPLOAD_NOT_IN_LIBRARY",
 			});
 			expect(await links(blockId)).toEqual({
