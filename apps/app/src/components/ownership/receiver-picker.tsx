@@ -9,6 +9,7 @@ import { SearchablePicker } from "@/components/ui/composed/searchable-picker";
 import { UserAvatar } from "@/components/users/user-avatar";
 import { describeError } from "@/lib/errors/describe-error";
 import { orpc } from "@/lib/orpc/orpc";
+import { keepWhileSearching } from "@/lib/orpc/search-placeholder";
 import { m } from "@/paraglide/messages";
 
 /** Where the members who may receive content come from, each behind its own permission. */
@@ -31,32 +32,56 @@ const receiversQuery = (
 	excluded: readonly UserId[],
 ) => {
 	switch (source.kind) {
-		case "active-organization":
-			return orpc.organizationMember.receivers.queryOptions({
-				input: {
-					search,
-					excluded: [
-						...excluded,
-					],
-				},
+		case "active-organization": {
+			const receivers = orpc.organizationMember.receivers;
+			const input = (search?: string) => ({
+				search,
+				excluded: [
+					...excluded,
+				],
 			});
-		case "instance":
-			return orpc.instance.receivers.queryOptions({
-				input: {
-					organizationId: source.organizationId,
-					search,
-					excluded: [
-						...excluded,
-					],
-				},
+			return keepWhileSearching(
+				receivers.queryOptions({
+					input: input(search),
+				}),
+				receivers.queryKey({
+					input: input(),
+				}),
+			);
+		}
+		case "instance": {
+			const receivers = orpc.instance.receivers;
+			const input = (search?: string) => ({
+				organizationId: source.organizationId,
+				search,
+				excluded: [
+					...excluded,
+				],
 			});
-		case "item":
-			return orpc.resource.receivers.queryOptions({
-				input: {
-					...source.resource,
-					search,
-				},
+			return keepWhileSearching(
+				receivers.queryOptions({
+					input: input(search),
+				}),
+				receivers.queryKey({
+					input: input(),
+				}),
+			);
+		}
+		case "item": {
+			const receivers = orpc.resource.receivers;
+			const input = (search?: string) => ({
+				...source.resource,
+				search,
 			});
+			return keepWhileSearching(
+				receivers.queryOptions({
+					input: input(search),
+				}),
+				receivers.queryKey({
+					input: input(),
+				}),
+			);
+		}
 	}
 };
 

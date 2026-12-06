@@ -5,6 +5,10 @@ import { reasonMessageOf } from "@/lib/errors/describe-error";
 
 declare module "@tanstack/react-query" {
 	interface Register {
+		queryMeta: {
+			/** The list a query reads, the same for each of its searches. */
+			list?: string;
+		};
 		mutationMeta: {
 			/** Titles the toast a failure shows, for a mutation without its own toasts. */
 			errorToast?: string;
