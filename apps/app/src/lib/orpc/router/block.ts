@@ -7,8 +7,10 @@ import {
 import type { Block, ResourceOwner } from "@orcai/schema";
 import { eq, getColumns } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { prepareAgainError } from "@/lib/assets/prepare-again";
 import { getEntityCapabilities } from "@/lib/authz/entity-capabilities";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import {
 	deleteResourcesWithAuthorization,
@@ -28,12 +30,14 @@ import * as AppErrors from "@/lib/effect/utils/errors";
 import { libraryAccess } from "@/lib/library/library-access";
 import { homeOrganizations } from "@/lib/library/tile-details";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { requireEntityAccess } from "@/lib/orpc/middlewares/permission";
 
 const listBlocks = authed.block.list
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const reader = {
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
@@ -43,7 +47,7 @@ const listBlocks = authed.block.list
 			input,
 			reader,
 			access: yield* libraryAccess(reader),
-		});
+		}).pipe(permissionRead(errors));
 	});
 
 const findBlock = authed.block.find
@@ -53,7 +57,7 @@ const findBlock = authed.block.find
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		const [block] = yield* db
@@ -65,6 +69,7 @@ const findBlock = authed.block.find
 			.innerJoin(dbSchema.user, eq(dbSchema.user.id, dbSchema.block.userId))
 			.where(eq(dbSchema.block.id, input.id))
 			.pipe(
+				Effect.orDie,
 				Effect.map(
 					(rows) =>
 						rows as (Block & {
@@ -74,7 +79,7 @@ const findBlock = authed.block.find
 			);
 
 		if (!block) {
-			return yield* Effect.fail(
+			return yield* declaredErrors(errors).NotFoundError(
 				new AppErrors.NotFoundError({
 					reason: "BLOCK_NOT_FOUND",
 					message: "Block not found",
@@ -102,7 +107,7 @@ const findBlock = authed.block.find
 			{
 				concurrency: "unbounded",
 			},
-		);
+		).pipe(permissionRead(errors));
 		const found = {
 			...block,
 			capabilities,
@@ -115,7 +120,7 @@ const findBlock = authed.block.find
 				userId: context.auth.user.id,
 				organizationId: context.auth.session.activeOrganizationId,
 				zedToken: readRevision(context, input),
-			});
+			}).pipe(permissionRead(errors));
 
 			return {
 				data: found,
@@ -130,7 +135,7 @@ const findBlock = authed.block.find
 
 const createBlock = authed.block.create
 	.use(requireOrganization("create_block"))
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		if (input.type === "repository") {
@@ -138,7 +143,16 @@ const createBlock = authed.block.create
 				assetIds: input.assets,
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
-			});
+			}).pipe(
+				withPermissionsUnavailable,
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"ForbiddenError",
+						"UnavailableError",
+					]),
+					Effect.die,
+				),
+			);
 		}
 
 		const organizationId = context.auth.session.activeOrganizationId;
@@ -186,6 +200,16 @@ const createBlock = authed.block.create
 							: undefined,
 				};
 			}),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		if (input.type === "repository") {
@@ -210,7 +234,7 @@ const updateBlock = authed.block.update
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		const previousAssetIds =
@@ -220,9 +244,8 @@ const updateBlock = authed.block.update
 							assetId: dbSchema.blockAsset.assetId,
 						})
 						.from(dbSchema.blockAsset)
-						.where(eq(dbSchema.blockAsset.blockId, input.id))).map(
-						(asset) => asset.assetId,
-					)
+						.where(eq(dbSchema.blockAsset.blockId, input.id))
+						.pipe(Effect.orDie)).map((asset) => asset.assetId)
 				: [];
 
 		if (input.type === "repository") {
@@ -232,7 +255,16 @@ const updateBlock = authed.block.update
 				),
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
-			});
+			}).pipe(
+				withPermissionsUnavailable,
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"ForbiddenError",
+						"UnavailableError",
+					]),
+					Effect.die,
+				),
+			);
 		}
 
 		const actor = {
@@ -283,6 +315,17 @@ const updateBlock = authed.block.update
 					};
 				}),
 			),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 
 		if (input.type === "repository" && block.type === "repository") {
@@ -301,7 +344,11 @@ const updateBlock = authed.block.update
 		};
 	});
 
-const deleteBlocks = authed.block.delete.effect(function* ({ input, context }) {
+const deleteBlocks = authed.block.delete.effect(function* ({
+	input,
+	context,
+	errors,
+}) {
 	yield* deleteResourcesWithAuthorization({
 		resourceType: "block",
 		resourceIds: input.refs.map((ref) => ref.id),
@@ -309,7 +356,17 @@ const deleteBlocks = authed.block.delete.effect(function* ({ input, context }) {
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
 		},
-	});
+	}).pipe(
+		withPermissionsUnavailable,
+		Effect.catchTags(
+			Struct.pick(declaredErrors(errors), [
+				"ForbiddenError",
+				"NotFoundError",
+				"UnavailableError",
+			]),
+			Effect.die,
+		),
+	);
 
 	return {
 		success: true,
@@ -319,14 +376,14 @@ const deleteBlocks = authed.block.delete.effect(function* ({ input, context }) {
 
 const blockReadiness = authed.block.readiness
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		return {
 			data: yield* loadRepositoryReadiness({
 				blockIds: input.blockIds,
 				userId: context.auth.user.id,
 				organizationId: context.auth.session.activeOrganizationId,
 				zedToken: readRevision(context, input),
-			}),
+			}).pipe(permissionRead(errors)),
 		};
 	});
 
@@ -336,7 +393,7 @@ const prepareAssetAgainProcedure = authed.block.prepareAssetAgain
 			entityId: "blockId",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { result } = yield* writePermitted(
 			{
 				resourceType: "block",
@@ -357,6 +414,16 @@ const prepareAssetAgainProcedure = authed.block.prepareAssetAgain
 			Effect.catchTag("PrepareAgainRefused", (refused) =>
 				Effect.fail(prepareAgainError(refused)),
 			),
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"BadRequestError",
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 		return result;
 	});
@@ -367,7 +434,7 @@ const prepareFailedAgainProcedure = authed.block.prepareFailedAgain
 			entityId: "blockId",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const { result } = yield* writePermitted(
 			{
 				resourceType: "block",
@@ -384,6 +451,16 @@ const prepareFailedAgainProcedure = authed.block.prepareFailedAgain
 				...input,
 				userId: context.auth.user.id,
 			}),
+		).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ForbiddenError",
+					"NotFoundError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
 		);
 		return result;
 	});

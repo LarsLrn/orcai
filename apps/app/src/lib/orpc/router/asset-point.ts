@@ -1,5 +1,6 @@
 import { browseAssetPoints, buildQdrantFilter } from "@orcai/qdrant";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import {
 	linkedPoints,
 	onSearchGeneration,
@@ -7,6 +8,7 @@ import {
 	searchRepositories,
 } from "@/lib/blocks/repository-search";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import {
 	requireEntitiesAccess,
 	requireEntityAccess,
@@ -18,10 +20,18 @@ const searchRepositoryAssetPoint = authed.assetPoint.searchRepository
 			entityId: "repositoryId",
 		}),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		const [answer] = yield* searchRepositories([
 			input,
-		]);
+		]).pipe(
+			Effect.catchTags(
+				Struct.pick(declaredErrors(errors), [
+					"ConflictError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		return answer;
 	});
 
@@ -31,9 +41,17 @@ const searchRepositoriesAssetPoint = authed.assetPoint.searchRepositories
 			searches.map(({ repositoryId }) => repositoryId),
 		),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		return {
-			results: yield* searchRepositories(input.searches),
+			results: yield* searchRepositories(input.searches).pipe(
+				Effect.catchTags(
+					Struct.pick(declaredErrors(errors), [
+						"ConflictError",
+						"NotFoundError",
+					]),
+					Effect.die,
+				),
+			),
 		};
 	});
 
@@ -45,7 +63,8 @@ const browseRepositoryAssetPoint = authed.assetPoint.browseRepository
 			entityId: "repositoryId",
 		}),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
+		const declared = declaredErrors(errors);
 		const assetIds = yield* repositoryAssetScope(
 			input.repositoryId,
 			input.assetId
@@ -53,6 +72,13 @@ const browseRepositoryAssetPoint = authed.assetPoint.browseRepository
 						input.assetId,
 					]
 				: undefined,
+		).pipe(
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
 		);
 
 		if (assetIds.length === 0) {
@@ -80,6 +106,12 @@ const browseRepositoryAssetPoint = authed.assetPoint.browseRepository
 						data,
 					})),
 				),
+			),
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"ConflictError",
+				]),
+				Effect.die,
 			),
 		);
 	});
