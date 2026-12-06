@@ -9,7 +9,7 @@ import { createORPCContext } from "./context";
 import { logFailedProcedure } from "./interceptors";
 import type { ORPCContext } from "./os";
 import { toFetchResponse } from "./response";
-import { describeValidationFailure, errorStatusMap } from "./validation";
+import { describeValidationFailure, errorStatuses } from "./validation";
 
 /** What the RPC and the OpenAPI handler share; each appends its own plugins. */
 export const sharedHandlerOptions = () => {
@@ -39,7 +39,7 @@ export const sharedHandlerOptions = () => {
 
 	return {
 		...options,
-		errorStatusMap,
+		errorStatuses,
 		toFetchResponse,
 	};
 };

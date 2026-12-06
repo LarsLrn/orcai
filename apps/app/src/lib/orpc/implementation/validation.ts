@@ -1,5 +1,5 @@
 import {
-	COMMON_ERROR_STATUS_MAP,
+	COMMON_ERROR_STATUSES,
 	ORPCError,
 	ValidationError,
 } from "@orpc/server";
@@ -33,9 +33,9 @@ export const describeValidationFailure = (error: unknown) => {
 	}
 };
 
-/** For `errorStatusMap` in the handlers: oRPC answers codes it does not know with 400. */
-export const errorStatusMap = {
-	...COMMON_ERROR_STATUS_MAP,
+/** For `errorStatuses` in the handlers: oRPC answers codes it does not know with 400. */
+export const errorStatuses = {
+	...COMMON_ERROR_STATUSES,
 	INPUT_VALIDATION_FAILED: 400,
 	OUTPUT_VALIDATION_FAILED: 500,
 };
