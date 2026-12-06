@@ -5,7 +5,7 @@ import { call, ORPCError, os } from "@orpc/server";
 import * as Context from "effect/Context";
 import { BetterAuth } from "@/lib/auth/better-auth";
 import { AppConfigService } from "@/lib/effect/services/config";
-import { mapEffectErrors } from "@/lib/orpc/implementation/error-mapping";
+import { effectWrap } from "@/lib/orpc/implementation/effect-wrap";
 import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import {
 	requiredAuthMiddleware,
@@ -61,7 +61,7 @@ const requestContext = () => ({
 			},
 		} as never),
 	) as AppEffectContext["effect/context"],
-	"effect/wrap": mapEffectErrors,
+	"effect/wrap": effectWrap,
 });
 
 const signedInAs = (role: string) => {
