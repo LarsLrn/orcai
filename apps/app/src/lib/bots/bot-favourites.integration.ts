@@ -9,6 +9,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -201,7 +202,9 @@ describe("setFavourite", () => {
 			const { member, save, setFavourite, favouriteRows } = await library();
 			const botId = await save("Hidden", "ready");
 
-			expect(await rejection(setFavourite(member, botId, true))).toMatchObject({
+			expect(
+				await domainRejection(setFavourite(member, botId, true)),
+			).toMatchObject({
 				_tag: "NotFoundError",
 			});
 			expect(await favouriteRows(botId)).toHaveLength(0);

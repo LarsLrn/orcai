@@ -25,6 +25,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	onEmbeddingIndex,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
@@ -601,7 +602,12 @@ describe("searching several repositories", () => {
 					},
 				]).then(
 					() => undefined,
-					(error: { _tag?: string }) => error._tag,
+					(error: unknown) =>
+						(
+							domainErrorOf(error) as {
+								_tag?: string;
+							}
+						)._tag,
 				),
 			).toBe("NotFoundError");
 		},

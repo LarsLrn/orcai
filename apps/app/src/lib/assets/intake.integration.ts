@@ -33,6 +33,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -721,7 +722,7 @@ describe("chat uploads", () => {
 					)
 					.pipe(Effect.flip),
 			);
-			expect(refused).toMatchObject({
+			expect(domainErrorOf(refused)).toMatchObject({
 				_tag: "ForbiddenError",
 				reason: "PERMISSION_DENIED",
 			});

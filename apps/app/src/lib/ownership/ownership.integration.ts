@@ -23,6 +23,7 @@ import { handOverItem } from "@/lib/ownership/ownership";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	failingWritesAbout,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
@@ -138,7 +139,9 @@ describe("creating content", () => {
 				viewer,
 				banned,
 			])
-				expect(await rejection(createBlock(actor, zedToken))).toMatchObject({
+				expect(
+					await domainRejection(createBlock(actor, zedToken)),
+				).toMatchObject({
 					reason: "PERMISSION_DENIED",
 				});
 		},
@@ -1338,7 +1341,7 @@ describe("reading what members own", () => {
 			await contentOf(stranger, elsewhere);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					call(owner, (options) =>
 						procedures.organizationMember.ownedContent(
 							{

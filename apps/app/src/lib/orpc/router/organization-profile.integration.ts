@@ -7,6 +7,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -15,8 +16,13 @@ const { run, caller, organizationWith, createAsset } = appIntegration();
 const outcomeOf = (operation: Promise<unknown>) =>
 	operation.then(
 		() => "ok",
-		(error: { _tag?: string; code?: string }) =>
-			error._tag ?? error.code ?? "failed",
+		(error: unknown) => {
+			const failure = domainErrorOf(error) as {
+				_tag?: string;
+				code?: string;
+			};
+			return failure._tag ?? failure.code ?? "failed";
+		},
 	);
 
 const description: OrganizationDescription = {

@@ -1,6 +1,7 @@
+import { contracts } from "@orcai/contracts";
 import type { AuthzEntityType, UserId } from "@orcai/core";
 import { checkEntityPermission } from "@orcai/spice-db";
-import { os } from "@orpc/server";
+import { implement } from "@orpc/server";
 import * as Effect from "effect/Effect";
 import { permissionDenied } from "@/lib/authz/permission-denied";
 import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
@@ -8,7 +9,8 @@ import type { AppEffectContext } from "@/lib/orpc/implementation/os";
 import type { AuthContext } from "@/lib/orpc/middlewares/auth";
 import type { CheckPermissionInputFor } from "./types";
 
-export const permissionBase = os.$context<
+/** Middleware past the auth middleware, with the errors the contracts declare. */
+export const permissionBase = implement(contracts).$context<
 	AppEffectContext &
 		AuthContext & {
 			meta?: {

@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test";
 import type { AssetId, OrganizationId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import type { AssetMetadataType, SaveAssetInput } from "@orcai/schema";
-import { createOrganization, rejection } from "@orcai/testing";
+import { createOrganization } from "@orcai/testing";
 import { and, eq, inArray } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { assetsMissingMetadata } from "@/lib/assets/metadata";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 
 const { run, caller, signIn, procedureOptions, organizationWith, createAsset } =
 	appIntegration();
@@ -79,7 +83,7 @@ describe("asset metadata generation", () => {
 			const procedures = await run(Procedures);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.asset.generateMetadata(
 							{
@@ -93,7 +97,7 @@ describe("asset metadata generation", () => {
 				_tag: "ForbiddenError",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						procedures.asset.dismissMetadataSuggestion(
 							{

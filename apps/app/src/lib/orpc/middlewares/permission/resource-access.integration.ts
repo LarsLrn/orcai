@@ -7,6 +7,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainErrorOf,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -127,7 +128,12 @@ const setup = async () => {
 			),
 		).then(
 			() => "found",
-			(error: { _tag?: string }) => error._tag,
+			(error: unknown) =>
+				(
+					domainErrorOf(error) as {
+						_tag?: string;
+					}
+				)._tag,
 		);
 	};
 

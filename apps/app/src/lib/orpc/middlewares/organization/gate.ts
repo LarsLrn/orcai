@@ -5,9 +5,11 @@ import type {
 } from "@orcai/core";
 import { middlewareGen } from "@orpc/effect";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { requireOrganizationAccess } from "@/lib/authz/organization-access";
 import { readRevision } from "@/lib/authz/zed-token";
 import * as AppErrors from "@/lib/effect/utils/errors";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { permissionBase } from "@/lib/orpc/middlewares/permission/core";
 import { withName } from "@/lib/orpc/middlewares/utils";
 
@@ -30,9 +32,10 @@ export const requireOrganization = <Input = unknown>(
 	withName(
 		permissionBase.middleware(
 			middlewareGen(function* (opts, input: Input) {
+				const declared = declaredErrors(opts.errors);
 				const { activeOrganizationId } = opts.context.auth.session;
 				if (!activeOrganizationId) {
-					return yield* Effect.fail(
+					return yield* declared.BadRequestError(
 						new AppErrors.BadRequestError({
 							reason: "ACTIVE_ORGANIZATION_REQUIRED",
 							message:
@@ -50,7 +53,15 @@ export const requireOrganization = <Input = unknown>(
 							: permission(input, userId),
 					zedToken: readRevision(opts.context, input),
 					active: true,
-				});
+				}).pipe(
+					Effect.catchTags(
+						Struct.pick(declared, [
+							"ForbiddenError",
+							"UnavailableError",
+						]),
+						Effect.die,
+					),
+				);
 				return yield* opts.next({
 					context: {
 						auth: {
@@ -77,13 +88,22 @@ export const requireOrganizationById = (permission: OrganizationPermission) =>
 					id: OrganizationId;
 				},
 			) {
+				const declared = declaredErrors(opts.errors);
 				yield* requireOrganizationAccess({
 					organizationId: input.id,
 					userId: opts.context.auth.user.id,
 					permission,
 					zedToken: readRevision(opts.context, input),
 					active: input.id === opts.context.auth.session.activeOrganizationId,
-				});
+				}).pipe(
+					Effect.catchTags(
+						Struct.pick(declared, [
+							"ForbiddenError",
+							"UnavailableError",
+						]),
+						Effect.die,
+					),
+				);
 				return yield* opts.next();
 			}),
 		),

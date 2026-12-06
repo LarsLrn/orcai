@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { OrganizationId, UserId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
-import { createUser, rejection } from "@orcai/testing";
+import { createUser } from "@orcai/testing";
 import { and, eq } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import {
@@ -12,6 +12,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -108,7 +109,7 @@ describe("instance procedures", () => {
 				_tag: "ForbiddenError",
 			};
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						instance.organization(
 							{
@@ -120,7 +121,7 @@ describe("instance procedures", () => {
 				),
 			).toMatchObject(forbidden);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						instance.user(
 							{
@@ -132,7 +133,7 @@ describe("instance procedures", () => {
 				),
 			).toMatchObject(forbidden);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						instance.changeMemberRole(
 							{
@@ -351,7 +352,7 @@ describe("instance readiness", () => {
 			expect(await providerStatus(viewed)).toBe("ok");
 			expect(await providerStatus(active)).toBe("failing");
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						instance.organizationReadiness(
 							{
@@ -444,7 +445,7 @@ describe("organisation creation with an initial admin", () => {
 				}),
 			);
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						await createOrganization(creator, {
 							kind: "user",

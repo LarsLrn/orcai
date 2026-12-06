@@ -3,12 +3,13 @@ import { type MeterStep, meteredStep } from "@orcai/ai";
 import type { ModelId, ProviderId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import { startMeteredCall } from "@orcai/quota";
-import { createOrganization, createUser, rejection } from "@orcai/testing";
+import { createOrganization, createUser } from "@orcai/testing";
 import * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 
@@ -234,7 +235,7 @@ describe("quota status model check", () => {
 			const other = await org.addModel();
 
 			expect(
-				await rejection(
+				await domainRejection(
 					org.status(org.member, {
 						providerId: org.covered.providerId,
 						modelId: other.modelId,
@@ -254,7 +255,7 @@ describe("quota status model check", () => {
 			const foreign = await quotaOrganization();
 
 			expect(
-				await rejection(org.status(org.member, foreign.covered)),
+				await domainRejection(org.status(org.member, foreign.covered)),
 			).toMatchObject({
 				_tag: "NotFoundError",
 			});
@@ -285,10 +286,10 @@ describe("quota pool amounts", () => {
 					await org.options(actor),
 				);
 
-			expect(await rejection(run(await list(org.member)))).toMatchObject({
+			expect(await domainRejection(run(await list(org.member)))).toMatchObject({
 				_tag: "ForbiddenError",
 			});
-			expect(await rejection(run(await find(org.member)))).toMatchObject({
+			expect(await domainRejection(run(await find(org.member)))).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 			expect((await run(await list(org.admin))).data).toHaveLength(1);

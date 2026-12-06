@@ -17,6 +17,7 @@ import { Procedures } from "@/lib/orpc/implementation/procedures";
 import {
 	type Actor,
 	appIntegration,
+	domainRejection,
 	TIMEOUT,
 } from "@/lib/testing/app-integration";
 import { imageResponse, referencedImage } from "./images";
@@ -196,7 +197,7 @@ describe("profile pictures", () => {
 			]);
 			const file = await stagedUpload(owner, "profileImage");
 
-			expect(await rejection(setImage(forger, file))).toMatchObject({
+			expect(await domainRejection(setImage(forger, file))).toMatchObject({
 				reason: "UPLOAD_REQUEST_INVALID",
 			});
 			expect(await imageOf(forger)).toBeNull();
@@ -242,17 +243,17 @@ describe("profile pictures", () => {
 
 			// The store may keep a PUT whose type differs from the signed one.
 			const mislabelled = await upload(member, "profileImage", "image/svg+xml");
-			expect(await rejection(setImage(member, mislabelled.file))).toMatchObject(
-				{
-					reason: mislabelled.response.ok
-						? "UPLOAD_FILE_TYPE_INVALID"
-						: "UPLOAD_FILE_MISSING",
-				},
-			);
+			expect(
+				await domainRejection(setImage(member, mislabelled.file)),
+			).toMatchObject({
+				reason: mislabelled.response.ok
+					? "UPLOAD_FILE_TYPE_INVALID"
+					: "UPLOAD_FILE_MISSING",
+			});
 
 			const file = await stagedUpload(member, "profileImage");
 			expect(
-				await rejection(
+				await domainRejection(
 					setImage(member, {
 						...file,
 						size: file.size + 1,
@@ -262,7 +263,7 @@ describe("profile pictures", () => {
 				reason: "UPLOAD_FILE_SIZE_MISMATCH",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					setImage(member, {
 						...file,
 						size: 256 * 1024 + 1,
@@ -272,7 +273,7 @@ describe("profile pictures", () => {
 				reason: "UPLOAD_FILE_TOO_LARGE",
 			});
 			expect(
-				await rejection(
+				await domainRejection(
 					setImage(member, await stagedUpload(member, "organizationLogo")),
 				),
 			).toMatchObject({
@@ -294,7 +295,7 @@ describe("profile pictures", () => {
 			const file = await stagedUpload(member, "profileImage");
 			const { data } = await setImage(member, file);
 
-			expect(await rejection(setImage(member, file))).toMatchObject({
+			expect(await domainRejection(setImage(member, file))).toMatchObject({
 				reason: "UPLOAD_FILE_MISSING",
 			});
 			expect(await imageOf(member)).toBe(data.image);
@@ -352,7 +353,7 @@ describe("organisation logos", () => {
 			const { organization } = await procedures();
 
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						organization.setLogo(
 							{
@@ -391,7 +392,7 @@ describe("organisation logos", () => {
 			expect(found.data.logo).toBe(data.logo);
 
 			expect(
-				await rejection(
+				await domainRejection(
 					run(
 						organization.removeLogo(
 							{
@@ -459,7 +460,7 @@ describe("instance moderation", () => {
 					await procedureOptions(admin, zedToken),
 				),
 			])
-				expect(await rejection(run(call))).toMatchObject({
+				expect(await domainRejection(run(call))).toMatchObject({
 					_tag: "ForbiddenError",
 				});
 			expect(await imageOf(member)).toBe(picture.image);

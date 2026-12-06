@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 import type { GroupId, OrganizationId, UserId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import type { ModelCapability } from "@orcai/schema";
-import { createOrganization, createUser, rejection } from "@orcai/testing";
+import { createOrganization, createUser } from "@orcai/testing";
 import { and, eq } from "drizzle-orm";
 import type * as Effect from "effect/Effect";
 import { Procedures } from "@/lib/orpc/implementation/procedures";
-import { appIntegration, TIMEOUT } from "@/lib/testing/app-integration";
+import {
+	appIntegration,
+	domainRejection,
+	TIMEOUT,
+} from "@/lib/testing/app-integration";
 import { organizationReadiness } from "./readiness";
 
 const { run, organizationWith, procedureOptions, signIn, instanceAdmin } =
@@ -375,7 +379,7 @@ describe("organisation readiness", () => {
 				actor: Awaited<ReturnType<typeof signIn>>,
 				zedToken?: string,
 			) =>
-				rejection(
+				domainRejection(
 					run(
 						procedures.readiness.organization(
 							{},
@@ -455,7 +459,7 @@ describe("organisation readiness", () => {
 					),
 				);
 
-			expect(await rejection(readiness(org.member))).toMatchObject({
+			expect(await domainRejection(readiness(org.member))).toMatchObject({
 				_tag: "ForbiddenError",
 			});
 			const { data } = await readiness(org.admin);
