@@ -39,6 +39,11 @@ export const base = oc.errors({
 		message: "Resource not found.",
 		status: 404,
 	},
+	SERVICE_UNAVAILABLE: {
+		data: errorDataSchema,
+		message: "Service unavailable.",
+		status: 503,
+	},
 	INTERNAL_SERVER_ERROR: {
 		message: "Internal server error.",
 		status: 500,
