@@ -181,6 +181,66 @@ describe("group lifecycle", () => {
 	);
 
 	test(
+		"adding back a member with several past memberships restores one of them",
+		async () => {
+			const { organizationId, owner, memberId, groupId, blockId } =
+				await groupWithGrant();
+			await run(
+				removeGroupMembers({
+					groupId,
+					organizationId,
+					userIds: [
+						memberId,
+					],
+				}),
+			);
+			// Writes before organisation locking could leave two past rows.
+			await run(
+				Effect.flatMap(DB, (db) =>
+					db.insert(dbSchema.groupMember).values({
+						groupId,
+						userId: memberId,
+						addedBy: owner.user.id,
+						createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+						removedAt: new Date(Date.now() - 60 * 60 * 1000),
+					}),
+				),
+			);
+
+			await run(
+				addGroupMembers({
+					groupId,
+					organizationId,
+					userIds: [
+						memberId,
+					],
+					actorId: owner.user.id,
+				}),
+			);
+			expect(
+				await stateOf({
+					groupId,
+					blockId,
+					userId: memberId,
+				}),
+			).toMatchObject(reached(organizationId, memberId));
+			expect(
+				await run(
+					Effect.flatMap(DB, (db) =>
+						db
+							.select({
+								removedAt: dbSchema.groupMember.removedAt,
+							})
+							.from(dbSchema.groupMember)
+							.where(eq(dbSchema.groupMember.groupId, groupId)),
+					),
+				),
+			).toHaveLength(2);
+		},
+		TIMEOUT,
+	);
+
+	test(
 		"leaving the organisation ends the member's group memberships in both stores",
 		async () => {
 			const { organizationId, owner, memberId, groupId, blockId } =

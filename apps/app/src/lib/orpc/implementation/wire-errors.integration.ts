@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { v1 } from "@authzed/authzed-node";
 import { base } from "@orcai/contracts";
-import { DB } from "@orcai/db";
+import { DB, dbSchema } from "@orcai/db";
 import {
 	QuotaDeniedError,
 	QuotaUnavailableError,
@@ -10,11 +10,12 @@ import {
 import { SpiceDbService } from "@orcai/spice-db";
 import { rejection } from "@orcai/testing";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
-import { implement, ORPCError } from "@orpc/server";
+import { call, implement, ORPCError } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
+import { SqlError } from "effect/sql";
 import { z } from "zod/v4";
 import { toolErrorText } from "@/lib/ai/tools/tool-error";
 import { runtime } from "@/lib/effect/runtime";
@@ -71,6 +72,7 @@ const scriptedContract = {
 	hangs: base.input(z.object({})),
 	notFoundEntity: base.input(z.object({})),
 	conflictParams: base.input(z.object({})),
+	uniqueViolation: base.input(z.object({})),
 };
 
 const scripted = implement(scriptedContract).$context<ORPCContext>();
@@ -132,6 +134,19 @@ const scriptedRouter = {
 			}),
 		);
 	}),
+	uniqueViolation: scripted.uniqueViolation.effect(function* () {
+		return yield* Effect.fail(
+			new SqlError.SqlError({
+				reason: new SqlError.UniqueViolation({
+					constraint: "scripted_unique",
+					message: 'Failed query: insert into "scripted" values ($1)',
+					cause: Object.assign(new Error("duplicate key value"), {
+						code: "23505",
+					}),
+				}),
+			}),
+		);
+	}),
 };
 
 const routers = {
@@ -145,7 +160,7 @@ type Call = {
 	/** The RPC path, like `group/find`. */
 	rpc: string;
 	openapi: {
-		method: "GET" | "POST";
+		method: "GET" | "POST" | "PUT";
 		path: string;
 	};
 	input: Record<string, unknown>;
@@ -178,7 +193,7 @@ const transports = {
 		prefix: "/api/doc" as const,
 		request: new Request(`http://localhost/api/doc${call.openapi.path}`, {
 			method: call.openapi.method,
-			...(call.openapi.method === "POST" && {
+			...(call.openapi.method !== "GET" && {
 				headers: {
 					"content-type": "application/json",
 				},
@@ -250,6 +265,7 @@ const databaseThrows = (services: Services) =>
 
 const setup = async () => {
 	const {
+		organizationId,
 		actors: [admin, member],
 		zedToken,
 	} = await organizationWith([
@@ -284,6 +300,7 @@ const setup = async () => {
 
 	return {
 		contextOf,
+		organizationId,
 		admin,
 		member,
 		/** `admin` in a session with no active organisation. */
@@ -504,7 +521,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "NOT_FOUND",
-					message: "Not Found",
+					message: "Resource not found.",
 					data: {
 						reason: "GROUP_NOT_FOUND",
 					},
@@ -560,7 +577,7 @@ describe.each([
 				error: {
 					defined: true,
 					code: "BAD_REQUEST",
-					message: "Bad Request",
+					message: "Bad request.",
 					data: {
 						reason: "GROUP_MEMBERS_INVALID",
 						params: {
@@ -619,23 +636,216 @@ describe.each([
 	);
 
 	test(
-		"a unique violation no handler catches answers 409 ALREADY_EXISTS",
+		"a duplicate group name or organisation slug answers 409 ALREADY_EXISTS, as does a unique violation no handler catches",
 		async () => {
-			const { contextOf, admin } = await setup();
+			const { contextOf, organizationId, admin } = await setup();
+			const conflict = {
+				status: 409,
+				error: {
+					defined: true,
+					code: "CONFLICT",
+					message: "Conflict.",
+					data: {
+						reason: "ALREADY_EXISTS",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
+				],
+			};
 			const create = groupCreate(`Group ${crypto.randomUUID()}`);
 			expect(
 				(await answer(transport, create, await contextOf(admin))).status,
 			).toBe(200);
 			logged.length = 0;
+			expect(await answer(transport, create, await contextOf(admin))).toEqual(
+				conflict,
+			);
 
-			expect(await answer(transport, create, await contextOf(admin))).toEqual({
+			const { slug: takenSlug } = await organizationWith([
+				"admin",
+			]);
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "organization/update",
+						openapi: {
+							method: "PUT",
+							path: `/organizations/${organizationId}`,
+						},
+						input: {
+							id: organizationId,
+							slug: takenSlug,
+						},
+					},
+					await contextOf(admin),
+				),
+			).toEqual(conflict);
+
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					scriptedCall("uniqueViolation"),
+					await contextOf(admin),
+				),
+			).toEqual({
+				...conflict,
+				error: {
+					...conflict.error,
+					message: "Conflict",
+				},
+			});
+		},
+		TIMEOUT,
+	);
+
+	test(
+		"reopening an invitation while the address has a pending one answers 409 ALREADY_EXISTS",
+		async () => {
+			const { contextOf, organizationId, admin } = await setup();
+			const email = `${crypto.randomUUID()}@example.com`;
+			const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+			const [rejected] = await run(
+				Effect.flatMap(DB, (db) =>
+					db
+						.insert(dbSchema.invitation)
+						.values([
+							{
+								organizationId,
+								email,
+								role: "member",
+								status: "rejected",
+								expiresAt,
+							},
+							{
+								organizationId,
+								email,
+								role: "member",
+								status: "pending",
+								expiresAt,
+							},
+						])
+						.returning(),
+				),
+			);
+			if (!rejected) throw new Error("No invitation inserted");
+
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "organizationInvitation/update",
+						openapi: {
+							method: "PUT",
+							path: `/invitations/${rejected.id}`,
+						},
+						input: {
+							id: rejected.id,
+							status: "pending",
+						},
+					},
+					await contextOf(admin),
+				),
+			).toEqual({
 				status: 409,
 				error: {
 					defined: true,
 					code: "CONFLICT",
-					message: "Conflict",
+					message: "Conflict.",
 					data: {
 						reason: "ALREADY_EXISTS",
+					},
+				},
+				logged: [
+					"Info ORPC procedure failed",
+				],
+			});
+		},
+		TIMEOUT,
+	);
+
+	test(
+		"an invitation lookup that cannot reach SpiceDB answers 503, and a response to someone else's invitation 403 with what it checked",
+		async () => {
+			const { contextOf, organizationId, admin, member } = await setup();
+			const [invitation] = await run(
+				Effect.flatMap(DB, (db) =>
+					db
+						.insert(dbSchema.invitation)
+						.values({
+							organizationId,
+							email: `${crypto.randomUUID()}@example.com`,
+							role: "member",
+							status: "pending",
+							expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+						})
+						.returning(),
+				),
+			);
+			if (!invitation) throw new Error("No invitation inserted");
+
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "organizationInvitation/find",
+						openapi: {
+							method: "GET",
+							path: `/invitations/${invitation.id}`,
+						},
+						input: {
+							id: invitation.id,
+						},
+					},
+					await contextOf(admin, {
+						services: spiceDbDown,
+					}),
+				),
+			).toEqual({
+				status: 503,
+				error: {
+					defined: true,
+					code: "SERVICE_UNAVAILABLE",
+					message: "Service unavailable.",
+					data: {
+						reason: "PERMISSIONS_UNAVAILABLE",
+					},
+				},
+				logged: [
+					"Error ORPC procedure failed",
+				],
+			});
+			logged.length = 0;
+			expect(
+				await answer(
+					transport,
+					{
+						rpc: "organizationInvitation/respond",
+						openapi: {
+							method: "POST",
+							path: `/invitations/${invitation.id}/respond`,
+						},
+						input: {
+							id: invitation.id,
+							response: "reject",
+						},
+					},
+					await contextOf(member),
+				),
+			).toEqual({
+				status: 403,
+				error: {
+					defined: true,
+					code: "FORBIDDEN",
+					message: "Forbidden access.",
+					data: {
+						reason: "INVITATION_RESPONSE_FORBIDDEN",
+						allowed: false,
+						permission: "respond",
+						entityType: "organizationInvitation",
 					},
 				},
 				logged: [
@@ -957,7 +1167,7 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 	);
 
 	test(
-		"reads an uncaught unique violation without the query",
+		"reads a duplicate group name, and an uncaught unique violation without the query",
 		async () => {
 			const { contextOf, admin } = await setup();
 			const name = `Group ${crypto.randomUUID()}`;
@@ -974,18 +1184,34 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 					),
 				);
 			await createNamed();
-			const error = await rejection(createNamed());
+			const duplicate = await rejection(createNamed());
 
-			expect(error).toBeInstanceOf(ORPCError);
-			expect((error as ORPCError<string, unknown>).toJSON()).toEqual<unknown>({
+			expect(duplicate).toBeInstanceOf(ORPCError);
+			expect(
+				(duplicate as ORPCError<string, unknown>).toJSON(),
+			).toEqual<unknown>({
 				defined: true,
 				code: "CONFLICT",
-				message: "Conflict",
+				message: "Conflict.",
 				data: {
 					reason: "ALREADY_EXISTS",
 				},
 			});
-			expect(toolErrorText(error)).toBe(
+			expect(toolErrorText(duplicate)).toBe(
+				"ALREADY_EXISTS: A group with this name already exists.",
+			);
+
+			const uncaught = await rejection(
+				call(
+					scriptedRouter.uniqueViolation,
+					{},
+					{
+						context: await contextOf(admin),
+					},
+				),
+			);
+			expect(uncaught).toBeInstanceOf(ORPCError);
+			expect(toolErrorText(uncaught)).toBe(
 				"ALREADY_EXISTS: This entry already exists.",
 			);
 		},

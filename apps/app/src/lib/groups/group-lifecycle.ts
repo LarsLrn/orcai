@@ -1,11 +1,16 @@
-import type { GroupId, OrganizationId, UserId } from "@orcai/core";
-import { DB, dbSchema } from "@orcai/db";
+import type {
+	GroupId,
+	GroupMemberId,
+	OrganizationId,
+	UserId,
+} from "@orcai/core";
+import { DB, dbSchema, uniqueViolationConstraint } from "@orcai/db";
 import {
 	ALL_MEMBERS_GROUP_SYSTEM_KEY,
 	type CreateGroupInput,
 	type UpdateGroupInput,
 } from "@orcai/schema";
-import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { detachGroups } from "@/lib/access/resource-access";
 import { RelationshipFact } from "@/lib/authz/relationship-facts";
@@ -21,6 +26,22 @@ export const groupMemberCount =
 	then (select count(*) from ${dbSchema.member} where ${dbSchema.member.organizationId} = ${dbSchema.group.organizationId})
 	else (select count(*) from ${dbSchema.groupMember} where ${dbSchema.groupMember.groupId} = ${dbSchema.group.id} and ${dbSchema.groupMember.removedAt} is null)
 end`.mapWith(Number);
+
+/** Another active group of the organisation already has the name. */
+const failOnTakenName = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+	write.pipe(
+		Effect.catchIf(
+			(error) => uniqueViolationConstraint(error) === "group_org_name_unique",
+			(cause) =>
+				Effect.fail(
+					new AppErrors.ConflictError({
+						reason: "ALREADY_EXISTS",
+						message: "A group with this name already exists.",
+						cause,
+					}),
+				),
+		),
+	);
 
 /** Ends the active group memberships matching `where` and records their tuples. */
 const endGroupMemberships = (where: SQL | undefined, now: Date) =>
@@ -176,7 +197,8 @@ export const createGroup = (
 						updatedAt: now,
 						deletedAt: null,
 					})
-					.returning();
+					.returning()
+					.pipe(failOnTakenName);
 				yield* recordRelationshipFacts(
 					RelationshipFact.GroupCreated({
 						groupId: created.id,
@@ -210,7 +232,8 @@ export const updateGroup = (
 				updatedAt: new Date(),
 			})
 			.where(eq(dbSchema.group.id, params.groupId))
-			.returning();
+			.returning()
+			.pipe(failOnTakenName);
 
 		return updated;
 	});
@@ -348,8 +371,10 @@ export const addGroupMembers = (params: {
 					);
 				}
 
+				// Newest first, so a user's first row is the one to restore.
 				const existing = yield* db
 					.select({
+						id: dbSchema.groupMember.id,
 						userId: dbSchema.groupMember.userId,
 						removedAt: dbSchema.groupMember.removedAt,
 					})
@@ -359,22 +384,29 @@ export const addGroupMembers = (params: {
 							eq(dbSchema.groupMember.groupId, params.groupId),
 							inArray(dbSchema.groupMember.userId, params.userIds),
 						),
-					);
+					)
+					.orderBy(desc(dbSchema.groupMember.removedAt));
 
-				const existingByUserId = new Map(
-					existing.map((row) => [
-						row.userId,
-						row,
-					]),
+				const active = new Set(
+					existing
+						.filter((row) => row.removedAt === null)
+						.map((row) => row.userId),
 				);
+				// A user may have several past memberships; only one becomes active.
+				const restored = new Map<UserId, GroupMemberId>();
+				for (const row of existing) {
+					if (!active.has(row.userId) && !restored.has(row.userId)) {
+						restored.set(row.userId, row.id);
+					}
+				}
 				const toInsert = params.userIds.filter(
-					(userId) => !existingByUserId.has(userId),
+					(userId) => !active.has(userId) && !restored.has(userId),
 				);
-				const toRestore = params.userIds.filter(
-					(userId) => existingByUserId.get(userId)?.removedAt != null,
-				);
+				const toRestore = [
+					...restored.keys(),
+				];
 
-				if (toRestore.length > 0) {
+				if (restored.size > 0) {
 					yield* db
 						.update(dbSchema.groupMember)
 						.set({
@@ -383,10 +415,9 @@ export const addGroupMembers = (params: {
 							createdAt: now,
 						})
 						.where(
-							and(
-								eq(dbSchema.groupMember.groupId, params.groupId),
-								inArray(dbSchema.groupMember.userId, toRestore),
-							),
+							inArray(dbSchema.groupMember.id, [
+								...restored.values(),
+							]),
 						);
 				}
 

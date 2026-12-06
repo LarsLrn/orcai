@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { authed } from "@/lib/orpc/implementation/authed";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { organizationReadiness } from "@/lib/readiness/readiness";
@@ -9,7 +10,7 @@ const organization = authed.readiness.organization
 		return {
 			data: yield* organizationReadiness(
 				context.auth.session.activeOrganizationId,
-			),
+			).pipe(Effect.orDie),
 		};
 	});
 

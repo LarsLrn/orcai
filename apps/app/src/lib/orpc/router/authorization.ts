@@ -6,11 +6,12 @@ import {
 } from "@/lib/authz/entity-capabilities";
 import { readRevision } from "@/lib/authz/zed-token";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 
 const checkAuthorization = authed.authorization.check
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const capabilities = yield* getEntityCapabilities({
 			entityType: input.entityType,
 			entityId: input.entityId as EntityIdFor<CapabilityEntityType>,
@@ -20,7 +21,7 @@ const checkAuthorization = authed.authorization.check
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data: {
@@ -31,7 +32,7 @@ const checkAuthorization = authed.authorization.check
 
 const checkManyAuthorization = authed.authorization.checkMany
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const capabilities = yield* getManyEntityCapabilities({
 			entityType: input.entityType,
 			entityIds: input.entityIds as EntityIdFor<CapabilityEntityType>[],
@@ -39,7 +40,7 @@ const checkManyAuthorization = authed.authorization.checkMany
 			userId: context.auth.user.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data: {
@@ -50,7 +51,7 @@ const checkManyAuthorization = authed.authorization.checkMany
 
 const organizationCapabilities = authed.authorization.organizationCapabilities
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const capabilities = yield* getEntityCapabilities({
 			entityType: "organization",
@@ -59,7 +60,7 @@ const organizationCapabilities = authed.authorization.organizationCapabilities
 			userId: context.auth.user.id,
 			organizationId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 
 		return {
 			data: {
