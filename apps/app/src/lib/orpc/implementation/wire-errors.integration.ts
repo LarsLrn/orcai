@@ -957,6 +957,42 @@ describe("a failed procedure in the Assistant's in-process client", () => {
 	);
 
 	test(
+		"reads an uncaught unique violation without the query",
+		async () => {
+			const { contextOf, admin } = await setup();
+			const name = `Group ${crypto.randomUUID()}`;
+			const createNamed = async () =>
+				run(
+					procedures.group.create(
+						{
+							name,
+							description: null,
+						},
+						{
+							context: await contextOf(admin),
+						},
+					),
+				);
+			await createNamed();
+			const error = await rejection(createNamed());
+
+			expect(error).toBeInstanceOf(ORPCError);
+			expect((error as ORPCError<string, unknown>).toJSON()).toEqual<unknown>({
+				defined: true,
+				code: "CONFLICT",
+				message: "Conflict",
+				data: {
+					reason: "ALREADY_EXISTS",
+				},
+			});
+			expect(toolErrorText(error)).toBe(
+				"ALREADY_EXISTS: This entry already exists.",
+			);
+		},
+		TIMEOUT,
+	);
+
+	test(
 		"reads a server failure as generic text",
 		async () => {
 			const { contextOf, admin } = await setup();

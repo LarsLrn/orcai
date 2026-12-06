@@ -7,7 +7,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { permissionsUnavailable } from "@/lib/authz/permissions-unavailable";
-import { type AppError, ErrorTags } from "@/lib/effect/utils/errors";
+import {
+	type AppError,
+	ConflictError,
+	ErrorTags,
+} from "@/lib/effect/utils/errors";
 
 type AnyORPCError = ORPCError<ORPCErrorCode, unknown>;
 
@@ -100,13 +104,15 @@ const appErrorToORPCError = (error: AppError): AnyORPCError => {
 					});
 		case ErrorTags.DRIZZLE_QUERY:
 		case ErrorTags.SQL:
+			// The query text stays out of the message the Assistant reads.
 			return uniqueViolationConstraint(error) !== undefined
-				? new ORPCError("CONFLICT", {
-						data: {
+				? appErrorToORPCError(
+						new ConflictError({
 							reason: "ALREADY_EXISTS",
-						},
-						cause: error,
-					})
+							message: "This entry already exists.",
+							cause: error,
+						}),
+					)
 				: new ORPCError("INTERNAL_SERVER_ERROR", {
 						cause: error,
 					});
