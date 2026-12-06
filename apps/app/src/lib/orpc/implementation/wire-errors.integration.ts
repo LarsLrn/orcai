@@ -35,7 +35,7 @@ import { effectWrap } from "./effect-wrap";
 import { sharedHandlerOptions } from "./handler";
 import type { ORPCContext } from "./os";
 
-const { run, organizationWith, procedureOptions, instanceAdmin } =
+const { run, organizationWith, procedureOptions, instanceAdmin, createAsset } =
 	appIntegration();
 
 const procedures = await run(Procedures);
@@ -2189,3 +2189,282 @@ describe("a failed chat, bot or activity handler", () => {
 		TIMEOUT,
 	);
 });
+
+describe.each([
+	"rpc",
+	"openapi",
+] as const)(
+	"a failed resource, block, catalogue or library handler over %s",
+	(transport) => {
+		/** A draft behaviour of `actor`'s, and a context that sees it. */
+		const blockOf = async (
+			contextOf: Awaited<ReturnType<typeof setup>>["contextOf"],
+			actor: Actor,
+		) => {
+			const { data, meta } = await run(
+				procedures.block.create(
+					{
+						type: "behaviour",
+						name: `Block ${crypto.randomUUID()}`,
+						description: null,
+						contentJson: null,
+						status: "draft",
+						config: {
+							systemPrompt: "",
+						},
+					},
+					{
+						context: await contextOf(actor),
+					},
+				),
+			);
+			return {
+				blockId: data.id,
+				context: (options: Parameters<typeof contextOf>[1] = {}) =>
+					contextOf(actor, {
+						zedToken: meta?.zedToken,
+						...options,
+					}),
+			};
+		};
+
+		/** Services whose SpiceDB answers about organisations only. */
+		const contentChecksDown = (services: Services) => {
+			const { spice } = Context.get(services, SpiceDbService);
+			const aboutContent = (request: {
+				resource?: {
+					objectType: string;
+				};
+				resourceObjectType?: string;
+				items?: {
+					resource?: {
+						objectType: string;
+					};
+				}[];
+			}) =>
+				[
+					request.resource?.objectType,
+					request.resourceObjectType,
+					...(request.items ?? []).map((item) => item.resource?.objectType),
+				].some((type) => type !== undefined && type !== "organization");
+			return Context.add(services, SpiceDbService, {
+				spice: new Proxy(spice, {
+					get: (target, key, receiver) => {
+						const method = Reflect.get(target, key, receiver);
+						const down = Reflect.get(unreachable, key);
+						return typeof method === "function" && typeof down === "function"
+							? (request: Parameters<typeof aboutContent>[0]) =>
+									aboutContent(request)
+										? down.call(unreachable, request)
+										: method.call(target, request)
+							: method;
+					},
+				}),
+			});
+		};
+
+		test(
+			"a grant naming a principal twice answers 409 ALREADY_EXISTS, and tells the Assistant why",
+			async () => {
+				const { contextOf, admin, member } = await setup();
+				const { blockId, context } = await blockOf(contextOf, admin);
+				const principal = {
+					principalType: "user" as const,
+					principalId: member.user.id,
+				};
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "resource/grant",
+							openapi: {
+								method: "POST",
+								path: `/resources/block/${blockId}/grants`,
+							},
+							input: {
+								resourceType: "block",
+								resourceId: blockId,
+								principals: [
+									principal,
+									principal,
+								],
+								role: "viewer",
+							},
+						},
+						await context(),
+					),
+				).toEqual({
+					status: 409,
+					error: {
+						defined: true,
+						code: "CONFLICT",
+						message: "Conflict.",
+						data: {
+							reason: "ALREADY_EXISTS",
+						},
+					},
+					logged: [
+						"Info ORPC procedure failed",
+					],
+				});
+				expect(
+					toolErrorText(
+						await rejection(
+							run(
+								procedures.resource.grant(
+									{
+										resourceType: "block",
+										resourceId: blockId,
+										principals: [
+											principal,
+											principal,
+										],
+										role: "viewer",
+									},
+									{
+										context: await context(),
+									},
+								),
+							),
+						),
+					),
+				).toBe("ALREADY_EXISTS: The grant names a principal twice.");
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"adding an unlisted block from the catalogue answers 400, and preparing an asset the block does not link 404",
+			async () => {
+				const { contextOf, admin } = await setup();
+				const { blockId, context } = await blockOf(contextOf, admin);
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "catalogue/add",
+							openapi: {
+								method: "POST",
+								path: "/catalogue/add",
+							},
+							input: {
+								entry: {
+									resourceType: "block",
+									resourceId: blockId,
+								},
+							},
+						},
+						await context(),
+					),
+				).toEqual({
+					status: 400,
+					error: {
+						defined: true,
+						code: "BAD_REQUEST",
+						message: "Bad request.",
+						data: {
+							reason: "RESOURCE_NOT_LISTED",
+						},
+					},
+					logged: [
+						"Info ORPC procedure failed",
+					],
+				});
+				logged.length = 0;
+				const assetId = crypto.randomUUID();
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "block/prepareAssetAgain",
+							openapi: {
+								method: "POST",
+								path: `/blocks/${blockId}/assets/${assetId}/prepare-again`,
+							},
+							input: {
+								blockId,
+								assetId,
+							},
+						},
+						await context(),
+					),
+				).toEqual({
+					status: 404,
+					error: {
+						defined: true,
+						code: "NOT_FOUND",
+						message: "Resource not found.",
+						data: {
+							reason: "ASSET_NOT_ATTACHED",
+						},
+					},
+					logged: [
+						"Info ORPC procedure failed",
+					],
+				});
+			},
+			TIMEOUT,
+		);
+
+		test(
+			"library counts and the asset list whose content checks cannot reach SpiceDB answer 503 PERMISSIONS_UNAVAILABLE",
+			async () => {
+				const { contextOf, organizationId, admin } = await setup();
+				const { context } = await blockOf(contextOf, admin);
+				const unavailable = {
+					status: 503,
+					error: {
+						defined: true,
+						code: "SERVICE_UNAVAILABLE",
+						message: "Service unavailable.",
+						data: {
+							reason: "PERMISSIONS_UNAVAILABLE",
+						},
+					},
+					logged: [
+						"Error ORPC procedure failed",
+					],
+				};
+
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "library/counts",
+							openapi: {
+								method: "POST",
+								path: "/library/counts",
+							},
+							input: {},
+						},
+						await context({
+							services: contentChecksDown,
+						}),
+					),
+				).toEqual(unavailable);
+				logged.length = 0;
+				const { zedToken } = await createAsset(admin, organizationId);
+				expect(
+					await answer(
+						transport,
+						{
+							rpc: "asset/list",
+							openapi: {
+								method: "POST",
+								path: "/assets/list",
+							},
+							input: {},
+						},
+						await contextOf(admin, {
+							zedToken,
+							services: contentChecksDown,
+						}),
+					),
+				).toEqual(unavailable);
+			},
+			TIMEOUT,
+		);
+	},
+);
