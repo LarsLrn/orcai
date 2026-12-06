@@ -1,9 +1,11 @@
+import type { ChatMessageId } from "@orcai/core";
 import { DB, dbSchema } from "@orcai/db";
 import { and, count, desc, eq, gte, lt } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { isEmptyMessage } from "@/lib/ai/turn/reply-store";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { requireEntityPermission } from "@/lib/orpc/middlewares/permission";
 
 const listChatMessages = authed.chatMessage.list
@@ -38,6 +40,7 @@ const listChatMessages = authed.chatMessage.list
 							),
 						),
 					)
+					.pipe(Effect.orDie)
 			: [];
 		const limit = Math.max(input.limit, through?.count ?? 0);
 
@@ -53,7 +56,8 @@ const listChatMessages = authed.chatMessage.list
 				),
 			)
 			.orderBy(desc(dbSchema.chatMessage.position))
-			.limit(limit + 1);
+			.limit(limit + 1)
+			.pipe(Effect.orDie);
 
 		return {
 			data: rows
@@ -64,16 +68,23 @@ const listChatMessages = authed.chatMessage.list
 		};
 	});
 
+const chatMessageNotFound = (id: ChatMessageId) =>
+	new AppErrors.NotFoundError({
+		reason: "CHAT_MESSAGE_NOT_FOUND",
+		id,
+		message: "Chat message not found",
+	});
+
 const findChatMessage = authed.chatMessage.find
 	.use(
 		requireEntityPermission("chat", "read", {
 			entityId: "chatId",
 		}),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
 		const db = yield* DB;
 
-		return yield* db.query.chatMessage
+		const message = yield* db.query.chatMessage
 			.findFirst({
 				where: {
 					AND: [
@@ -90,23 +101,15 @@ const findChatMessage = authed.chatMessage.find
 					],
 				},
 			})
-			.pipe(
-				Effect.flatMap((chat) =>
-					Effect.fromNullishOr(chat).pipe(
-						Effect.mapError(
-							() =>
-								new AppErrors.NotFoundError({
-									reason: "CHAT_MESSAGE_NOT_FOUND",
-									id: input.id,
-									message: "Chat message not found",
-								}),
-						),
-					),
-				),
-				Effect.map((chat) => ({
-					data: chat,
-				})),
+			.pipe(Effect.orDie);
+		if (!message)
+			return yield* declaredErrors(errors).NotFoundError(
+				chatMessageNotFound(input.id),
 			);
+
+		return {
+			data: message,
+		};
 	});
 
 const listChatMessageRatings = authed.chatMessage.listRatings
@@ -133,7 +136,8 @@ const listChatMessageRatings = authed.chatMessage.listRatings
 					eq(dbSchema.chatMessage.chatId, input.chatId),
 					eq(dbSchema.chatMessageRating.userId, context.auth.user.id),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		return {
 			data,
@@ -146,7 +150,7 @@ const rateChatMessage = authed.chatMessage.rate
 			entityId: "chatId",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const userId = context.auth.user.id;
 
@@ -160,15 +164,12 @@ const rateChatMessage = authed.chatMessage.rate
 					eq(dbSchema.chatMessage.id, input.id),
 					eq(dbSchema.chatMessage.chatId, input.chatId),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 
 		if (!message) {
-			return yield* Effect.fail(
-				new AppErrors.NotFoundError({
-					reason: "CHAT_MESSAGE_NOT_FOUND",
-					id: input.id,
-					message: "Chat message not found",
-				}),
+			return yield* declaredErrors(errors).NotFoundError(
+				chatMessageNotFound(input.id),
 			);
 		}
 
@@ -180,7 +181,8 @@ const rateChatMessage = authed.chatMessage.rate
 						eq(dbSchema.chatMessageRating.messageId, input.id),
 						eq(dbSchema.chatMessageRating.userId, userId),
 					),
-				);
+				)
+				.pipe(Effect.orDie);
 		} else {
 			yield* db
 				.insert(dbSchema.chatMessageRating)
@@ -198,7 +200,8 @@ const rateChatMessage = authed.chatMessage.rate
 						rating: input.rating,
 						updatedAt: new Date(),
 					},
-				});
+				})
+				.pipe(Effect.orDie);
 		}
 
 		return {

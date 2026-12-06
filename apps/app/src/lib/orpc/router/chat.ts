@@ -28,10 +28,12 @@ import {
 	sql,
 } from "drizzle-orm";
 import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
 import { v4 as uuidv4 } from "uuid";
 import { closeCopiedToolParts } from "@/lib/ai/messages/close-pending-tool-parts";
 import { isEmptyMessage } from "@/lib/ai/turn/reply-store";
 import { requireUsableInOrganization } from "@/lib/authz/organization-use";
+import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import { readRevision } from "@/lib/authz/zed-token";
 import { findBotSetup } from "@/lib/bots/bot-setup";
@@ -49,6 +51,8 @@ import {
 } from "@/lib/chats/read-only";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import {
 	type CheckManyPermissionInputFor,
@@ -64,7 +68,7 @@ import {
 
 const listChats = authed.chat.list
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 		const userId = context.auth.user.id;
 		const organizationId = context.auth.session.activeOrganizationId;
@@ -80,14 +84,15 @@ const listChats = authed.chat.list
 					eq(dbSchema.chat.organizationId, organizationId),
 					eq(dbSchema.chat.userId, userId),
 				),
-			);
+			)
+			.pipe(Effect.orDie);
 		const allowedIds = yield* permittedEntityIds({
 			entityIds: owned.map((chat) => chat.id),
 			entityType: "chat",
 			permission: "read",
 			userId,
 			zedToken: readRevision(context, input),
-		});
+		}).pipe(permissionRead(errors));
 		const search =
 			input.filters?.search === undefined
 				? undefined
@@ -194,6 +199,7 @@ const listChats = authed.chat.list
 				concurrency: "unbounded",
 			},
 		).pipe(
+			Effect.orDie,
 			Effect.map(([rows, [countResult]]) => ({
 				data: rows.map(({ match, ...chat }) => ({
 					...chat,
@@ -249,7 +255,7 @@ const listChatHistory = authed.chat.history.effect(function* ({
 			desc(dbSchema.chat.updatedAt),
 			desc(dbSchema.chat.id),
 		],
-	);
+	).pipe(Effect.orDie);
 });
 
 const chatNotFound = (id: ChatId) =>
@@ -265,7 +271,7 @@ const findChat = authed.chat.find
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
 		const db = yield* DB;
 
 		const chat = yield* db.query.chat
@@ -306,12 +312,10 @@ const findChat = authed.chat.find
 					},
 				},
 			})
-			.pipe(
-				Effect.flatMap((chat) =>
-					Effect.fromNullishOr(chat).pipe(
-						Effect.mapError(() => chatNotFound(input.id)),
-					),
-				),
+			.pipe(Effect.orDie);
+		if (!chat)
+			return yield* declaredErrors(errors).NotFoundError(
+				chatNotFound(input.id),
 			);
 
 		const linkedIds = [
@@ -355,7 +359,7 @@ const findChat = authed.chat.find
 			{
 				concurrency: "unbounded",
 			},
-		);
+		).pipe(permissionRead(errors));
 		const isMember =
 			chat.organizationId === activeOrganizationId || membership !== undefined;
 		// Only who may still use the bot in the chat's organisation sees its live setup.
@@ -364,7 +368,7 @@ const findChat = authed.chat.find
 				? yield* findBotSetup({
 						botId: chat.botId,
 						organizationId: chat.organizationId,
-					})
+					}).pipe(Effect.orDie)
 				: null;
 
 		return {
@@ -414,12 +418,13 @@ const MODEL_KEYS = [
 
 const createChat = authed.chat.create
 	.use(requireOrganization())
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
+		const declared = declaredErrors(errors);
 		const organizationId = context.auth.session.activeOrganizationId;
 
 		if (input.botId) {
 			if (input.config?.features !== undefined) {
-				return yield* botFeaturesImmutable();
+				return yield* declared.BadRequestError(botFeaturesImmutable());
 			}
 
 			yield* requireUsableInOrganization({
@@ -430,7 +435,16 @@ const createChat = authed.chat.create
 				userId: context.auth.user.id,
 				organizationId,
 				zedToken: readRevision(context),
-			});
+			}).pipe(
+				withPermissionsUnavailable,
+				Effect.catchTags(
+					Struct.pick(declared, [
+						"ForbiddenError",
+						"UnavailableError",
+					]),
+					Effect.die,
+				),
+			);
 		}
 
 		const config = yield* startingConfig({
@@ -439,21 +453,36 @@ const createChat = authed.chat.create
 				? yield* findBotSetup({
 						botId: input.botId,
 						organizationId,
-					})
+					}).pipe(Effect.orDie)
 				: null,
 			organizationId,
 			userId: context.auth.user.id,
-		});
+		}).pipe(Effect.orDie);
 		yield* checkChatModel({
 			providerId: config.providerId,
 			modelId: config.modelId,
 			organizationId,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"BadRequestError",
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
+		);
 		yield* checkMaxTokens({
 			modelId: config.modelId,
 			maxTokens: config.maxTokens,
 			organizationId,
-		});
+		}).pipe(
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"BadRequestError",
+				]),
+				Effect.die,
+			),
+		);
 
 		const { result: chat } = yield* writeRelationships(
 			{
@@ -466,6 +495,13 @@ const createChat = authed.chat.create
 				config,
 				organizationId,
 			}),
+		).pipe(
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
 		);
 
 		return {
@@ -481,7 +517,7 @@ const findDefaultModel = authed.chat.defaultModel
 				organizationId: context.auth.session.activeOrganizationId,
 				userId: context.auth.user.id,
 				recommendedModelId: input.recommendedModelId ?? null,
-			}),
+			}).pipe(Effect.orDie),
 		};
 	});
 
@@ -492,7 +528,8 @@ const updateChat = authed.chat.update
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
+		const declared = declaredErrors(errors);
 		const db = yield* DB;
 		const existingChat = yield* db.query.chat
 			.findFirst({
@@ -502,26 +539,31 @@ const updateChat = authed.chat.update
 					},
 				},
 			})
-			.pipe(
-				Effect.flatMap((chat) =>
-					Effect.fromNullishOr(chat).pipe(
-						Effect.mapError(() => chatNotFound(input.id)),
-					),
-				),
-			);
+			.pipe(Effect.orDie);
+		if (!existingChat)
+			return yield* declared.NotFoundError(chatNotFound(input.id));
 		yield* requireWritableChat(existingChat, {
 			activeOrganizationId: context.auth.session.activeOrganizationId,
 			botUsable: chatBotUsable(existingChat, {
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
 			}),
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"BadRequestError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 		if (input.config?.features !== undefined && existingChat.botId) {
-			return yield* botFeaturesImmutable();
+			return yield* declared.BadRequestError(botFeaturesImmutable());
 		}
 
 		if (existingChat.kind === "assistant" && input.config !== undefined) {
-			return yield* Effect.fail(assistantConversationImmutable());
+			return yield* declared.BadRequestError(assistantConversationImmutable());
 		}
 
 		if (
@@ -532,12 +574,14 @@ const updateChat = authed.chat.update
 			const setup = yield* findBotSetup({
 				botId: existingChat.botId,
 				organizationId: existingChat.organizationId,
-			});
+			}).pipe(Effect.orDie);
 			if (setup?.strength === "required") {
-				return yield* new AppErrors.BadRequestError({
-					reason: "CHAT_MODEL_REQUIRED_BY_BOT",
-					message: "The bot requires its model and generation settings.",
-				});
+				return yield* declared.BadRequestError(
+					new AppErrors.BadRequestError({
+						reason: "CHAT_MODEL_REQUIRED_BY_BOT",
+						message: "The bot requires its model and generation settings.",
+					}),
+				);
 			}
 		}
 
@@ -586,7 +630,15 @@ const updateChat = authed.chat.update
 						? existingChat.config?.modelId
 						: input.config.modelId,
 				organizationId: existingChat.organizationId,
-			});
+			}).pipe(
+				Effect.catchTags(
+					Struct.pick(declared, [
+						"BadRequestError",
+						"NotFoundError",
+					]),
+					Effect.die,
+				),
+			);
 		}
 
 		// Only a new max tokens is checked; a model switch keeps it and the turn caps it.
@@ -598,7 +650,14 @@ const updateChat = authed.chat.update
 						: input.config.modelId,
 				maxTokens: input.config.maxTokens,
 				organizationId: existingChat.organizationId,
-			});
+			}).pipe(
+				Effect.catchTags(
+					Struct.pick(declared, [
+						"BadRequestError",
+					]),
+					Effect.die,
+				),
+			);
 		}
 
 		const [updatedChat] = yield* db
@@ -611,21 +670,13 @@ const updateChat = authed.chat.update
 				}),
 			})
 			.where(eq(dbSchema.chat.id, input.id))
-			.returning();
-
-		const chat = yield* Effect.fromNullishOr(updatedChat).pipe(
-			Effect.mapError(
-				() =>
-					new AppErrors.NotFoundError({
-						reason: "CHAT_NOT_FOUND",
-						id: input.id,
-						message: "Chat not found",
-					}),
-			),
-		);
+			.returning()
+			.pipe(Effect.orDie);
+		if (!updatedChat)
+			return yield* declared.NotFoundError(chatNotFound(input.id));
 
 		return {
-			data: chat,
+			data: updatedChat,
 		};
 	});
 
@@ -635,17 +686,19 @@ const pinChat = authed.chat.pin
 			entityId: "id",
 		}),
 	)
-	.effect(function* ({ input }) {
+	.effect(function* ({ input, errors }) {
+		const declared = declaredErrors(errors);
 		const db = yield* DB;
 		const [existing] = yield* db
 			.select({
 				kind: dbSchema.chat.kind,
 			})
 			.from(dbSchema.chat)
-			.where(eq(dbSchema.chat.id, input.id));
+			.where(eq(dbSchema.chat.id, input.id))
+			.pipe(Effect.orDie);
 
 		if (existing?.kind === "assistant") {
-			return yield* Effect.fail(assistantConversationImmutable());
+			return yield* declared.BadRequestError(assistantConversationImmutable());
 		}
 
 		const [chat] = yield* db
@@ -654,12 +707,12 @@ const pinChat = authed.chat.pin
 				pinnedAt: input.pinned ? new Date() : null,
 			})
 			.where(eq(dbSchema.chat.id, input.id))
-			.returning();
+			.returning()
+			.pipe(Effect.orDie);
+		if (!chat) return yield* declared.NotFoundError(chatNotFound(input.id));
 
 		return {
-			data: yield* Effect.fromNullishOr(chat).pipe(
-				Effect.mapError(() => chatNotFound(input.id)),
-			),
+			data: chat,
 		};
 	});
 
@@ -678,7 +731,7 @@ const deleteChats = authed.chat.delete
 				organizationIds: [],
 			},
 			deleteChatsWhere(inArray(dbSchema.chat.id, context.allowedIds)),
-		);
+		).pipe(Effect.orDie);
 
 		return {
 			success: true,
@@ -693,7 +746,8 @@ const branchChat = authed.chat.branch
 			entityId: "chatId",
 		}),
 	)
-	.effect(function* ({ input, context }) {
+	.effect(function* ({ input, context, errors }) {
+		const declared = declaredErrors(errors);
 		const db = yield* DB;
 
 		const source = yield* db.query.chat
@@ -704,16 +758,12 @@ const branchChat = authed.chat.branch
 					},
 				},
 			})
-			.pipe(
-				Effect.flatMap((chat) =>
-					Effect.fromNullishOr(chat).pipe(
-						Effect.mapError(() => chatNotFound(input.chatId)),
-					),
-				),
-			);
+			.pipe(Effect.orDie);
+		if (!source)
+			return yield* declared.NotFoundError(chatNotFound(input.chatId));
 
 		if (source.kind === "assistant") {
-			return yield* Effect.fail(assistantConversationImmutable());
+			return yield* declared.BadRequestError(assistantConversationImmutable());
 		}
 		yield* requireWritableChat(source, {
 			activeOrganizationId: context.auth.session.activeOrganizationId,
@@ -721,7 +771,16 @@ const branchChat = authed.chat.branch
 				userId: context.auth.user.id,
 				zedToken: readRevision(context, input),
 			}),
-		});
+		}).pipe(
+			withPermissionsUnavailable,
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"BadRequestError",
+					"UnavailableError",
+				]),
+				Effect.die,
+			),
+		);
 
 		const message = yield* db.query.chatMessage
 			.findFirst({
@@ -734,19 +793,14 @@ const branchChat = authed.chat.branch
 					},
 				},
 			})
-			.pipe(
-				Effect.flatMap((message) =>
-					Effect.fromNullishOr(message).pipe(
-						Effect.mapError(
-							() =>
-								new AppErrors.NotFoundError({
-									reason: "CHAT_MESSAGE_NOT_FOUND",
-									id: input.messageId,
-									message: "Chat message not found",
-								}),
-						),
-					),
-				),
+			.pipe(Effect.orDie);
+		if (!message)
+			return yield* declared.NotFoundError(
+				new AppErrors.NotFoundError({
+					reason: "CHAT_MESSAGE_NOT_FOUND",
+					id: input.messageId,
+					message: "Chat message not found",
+				}),
 			);
 
 		// A user message becomes the draft, so the branch ends before it.
@@ -809,6 +863,13 @@ const branchChat = authed.chat.branch
 
 				return chat;
 			}),
+		).pipe(
+			Effect.catchTags(
+				Struct.pick(declared, [
+					"NotFoundError",
+				]),
+				Effect.die,
+			),
 		);
 
 		return {
