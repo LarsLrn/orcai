@@ -21,8 +21,6 @@ import {
 	notExists,
 	sql,
 } from "drizzle-orm";
-import * as Effect from "effect/Effect";
-import * as Struct from "effect/Struct";
 import {
 	canSeeEmailIn,
 	visibleUserColumns,
@@ -41,24 +39,13 @@ import {
 	updateGroup,
 } from "@/lib/groups/group-lifecycle";
 import { authed } from "@/lib/orpc/implementation/authed";
-import {
-	type DeclaredErrorConstructors,
-	declaredErrors,
-} from "@/lib/orpc/implementation/declared-errors";
-import { permissionRead } from "@/lib/orpc/implementation/permission-read";
+import { declared, failDeclared } from "@/lib/orpc/implementation/declared";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { literalSearch } from "@/lib/utils/literal-search";
 
-/** What the domain error tags of a group change answer; the rest dies. */
-const groupChangeErrors = (errors: DeclaredErrorConstructors) =>
-	Struct.pick(declaredErrors(errors), [
-		"NotFoundError",
-		"BadRequestError",
-	]);
-
 const listGroups = authed.group.list
 	.use(requireOrganization())
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -68,7 +55,7 @@ const listGroups = authed.group.list
 			],
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 
 		const queryLike = input.filters?.search
 			? literalSearch(input.filters.search.trim())
@@ -108,12 +95,12 @@ const listGroups = authed.group.list
 				.where(whereClause),
 			input,
 			orderBy,
-		).pipe(Effect.orDie);
+		).pipe(declared);
 	});
 
 const findGroup = authed.group.find
 	.use(requireOrganization())
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -123,7 +110,7 @@ const findGroup = authed.group.find
 			],
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 
 		const [group] = yield* db
 			.select()
@@ -136,15 +123,13 @@ const findGroup = authed.group.find
 				),
 			)
 			.limit(1)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		if (!group) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "GROUP_NOT_FOUND",
-					message: "Group not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "GROUP_NOT_FOUND",
+				message: "Group not found",
+			});
 		}
 
 		return {
@@ -154,20 +139,13 @@ const findGroup = authed.group.find
 
 const createGroupProcedure = authed.group.create
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const created = yield* createGroup({
 			organizationId: context.auth.session.activeOrganizationId,
 			name: input.name,
 			description: input.description,
 			actorId: context.auth.user.id,
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"ConflictError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			data: created,
@@ -176,22 +154,13 @@ const createGroupProcedure = authed.group.create
 
 const updateGroupProcedure = authed.group.update
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const updated = yield* updateGroup({
 			groupId: input.id,
 			organizationId: context.auth.session.activeOrganizationId,
 			name: input.name,
 			description: input.description,
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-					"BadRequestError",
-					"ConflictError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			data: updated,
@@ -200,11 +169,11 @@ const updateGroupProcedure = authed.group.update
 
 const deleteGroupsProcedure = authed.group.delete
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		yield* deleteGroups({
 			organizationId: context.auth.session.activeOrganizationId,
 			groupIds: input.refs.map((ref) => ref.id),
-		}).pipe(Effect.catchTags(groupChangeErrors(errors), Effect.die));
+		}).pipe(declared);
 
 		return {
 			success: true,
@@ -214,7 +183,7 @@ const deleteGroupsProcedure = authed.group.delete
 
 const listGroupMembers = authed.group.listMembers
 	.use(requireOrganization())
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -224,7 +193,7 @@ const listGroupMembers = authed.group.listMembers
 			],
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 
 		const [group] = yield* db
 			.select({
@@ -242,15 +211,13 @@ const listGroupMembers = authed.group.listMembers
 				),
 			)
 			.limit(1)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		if (!group) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "GROUP_NOT_FOUND",
-					message: "Group not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "GROUP_NOT_FOUND",
+				message: "Group not found",
+			});
 		}
 
 		const canSeeEmail = yield* canSeeEmailIn({
@@ -259,7 +226,7 @@ const listGroupMembers = authed.group.listMembers
 			],
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 		const searchClause = visibleUserSearch({
 			pattern: input.query ? literalSearch(input.query.trim()) : undefined,
 			canSeeEmail,
@@ -300,7 +267,7 @@ const listGroupMembers = authed.group.listMembers
 					.where(whereClause),
 				input,
 				orderBy,
-			).pipe(Effect.orDie);
+			).pipe(declared);
 
 			return {
 				data: data.map((row) => ({
@@ -334,7 +301,7 @@ const listGroupMembers = authed.group.listMembers
 				.where(whereClause),
 			input,
 			orderBy,
-		).pipe(Effect.orDie);
+		).pipe(declared);
 
 		return {
 			data: data.map((row) => ({
@@ -349,21 +316,14 @@ const listGroupMembers = authed.group.listMembers
 
 const listGroupCandidates = authed.group.listCandidates
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
 		const group = yield* findOrganizationGroup({
 			groupId: input.groupId,
 			organizationId,
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		if (group.kind === "system") {
 			return {
@@ -378,7 +338,7 @@ const listGroupCandidates = authed.group.listCandidates
 			],
 			userId: context.auth.user.id,
 			zedToken: readRevision(context),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 
 		const data = yield* db
 			.select(visibleUserColumns(canSeeEmail))
@@ -411,7 +371,7 @@ const listGroupCandidates = authed.group.listCandidates
 			)
 			.orderBy(dbSchema.user.name)
 			.limit(input.limit)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		return {
 			data,
@@ -421,13 +381,13 @@ const listGroupCandidates = authed.group.listCandidates
 
 const addMembers = authed.group.addMembers
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		yield* addGroupMembers({
 			groupId: input.groupId,
 			organizationId: context.auth.session.activeOrganizationId,
 			userIds: input.userIds,
 			actorId: context.auth.user.id,
-		}).pipe(Effect.catchTags(groupChangeErrors(errors), Effect.die));
+		}).pipe(declared);
 
 		return {
 			success: true,
@@ -437,12 +397,12 @@ const addMembers = authed.group.addMembers
 
 const removeMembers = authed.group.removeMembers
 	.use(requireOrganization("manage_groups"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const removedUserIds = yield* removeGroupMembers({
 			groupId: input.groupId,
 			organizationId: context.auth.session.activeOrganizationId,
 			userIds: input.userIds,
-		}).pipe(Effect.catchTags(groupChangeErrors(errors), Effect.die));
+		}).pipe(declared);
 
 		if (removedUserIds.length === 0) {
 			return {

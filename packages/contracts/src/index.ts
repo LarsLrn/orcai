@@ -77,7 +77,15 @@ export type ContractOutputs = InferRouterContractOutputs<typeof contracts>;
 export type ContractErrors = InferRouterContractErrorMap<typeof contracts>;
 export type ContractClient = RouterContractClient<typeof contracts>;
 
-export { base } from "./base";
+export {
+	BadRequest,
+	base,
+	Conflict,
+	Forbidden,
+	NotFound,
+	ServiceUnavailable,
+	Unauthorized,
+} from "./base";
 export {
 	aiContracts,
 	analyticsContracts,

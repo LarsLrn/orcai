@@ -3,7 +3,7 @@ import {
 	type OrganizationId,
 	type UserId,
 } from "@orcai/core";
-import { DB, dbSchema, isHome, uniqueViolationConstraint } from "@orcai/db";
+import { DB, dbSchema, isHome } from "@orcai/db";
 import { cleanUpDeletions } from "@orcai/preparation";
 import { ALL_MEMBERS_GROUP_SYSTEM_KEY, RESOURCE_TYPES } from "@orcai/schema";
 import { and, asc, getColumns, inArray } from "drizzle-orm";
@@ -23,22 +23,10 @@ import { deleteOrganizationGroups } from "@/lib/groups/group-lifecycle";
 import { deleteImages } from "@/lib/images/images";
 import { detachUsers } from "@/lib/organizations/organization-membership";
 
-/** Another organisation already has the slug. */
-export const failOnTakenSlug = <A, E, R>(write: Effect.Effect<A, E, R>) =>
-	write.pipe(
-		Effect.catchIf(
-			(error) =>
-				uniqueViolationConstraint(error) === "organization_slug_unique",
-			(cause) =>
-				Effect.fail(
-					new AppErrors.ConflictError({
-						reason: "ALREADY_EXISTS",
-						message: "An organization with this slug already exists.",
-						cause,
-					}),
-				),
-		),
-	);
+export const failOnTakenSlug = AppErrors.failOnUnique(
+	"organization_slug_unique",
+	"An organization with this slug already exists.",
+);
 
 /**
  * Inserts the organization's All Members group, whose members are the

@@ -8,6 +8,7 @@ import { ownUploads } from "@/lib/assets/own-uploads";
 import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { readRevision, recordZedToken } from "@/lib/authz/zed-token";
 import { authed } from "@/lib/orpc/implementation/authed";
+import { declared } from "@/lib/orpc/implementation/declared";
 import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
 import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { definedErrorsOnly } from "@/lib/orpc/implementation/procedures";
@@ -21,7 +22,7 @@ const requireChatEdit = requireEntityPermission("chat", "edit", {
 const aiChat = authed.ai.chat
 	.use(requireOrganization())
 	.use(requireChatEdit)
-	.effect(function* ({ input, context, signal, errors }) {
+	.effect(function* ({ input, context, signal }) {
 		const stream = yield* startTurn({
 			chatId: input.chatId,
 			message: input.message,
@@ -35,22 +36,7 @@ const aiChat = authed.ai.chat
 			context,
 			zedToken: input.zedToken,
 			stop: signal,
-		}).pipe(
-			Effect.provide(DrizzleReplyStore),
-			withPermissionsUnavailable,
-			// The procedures a turn calls already failed with declared errors.
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-					"BadRequestError",
-					"ForbiddenError",
-					"UnavailableError",
-					"QuotaDeniedError",
-					"QuotaUnavailableError",
-				]),
-			),
-			definedErrorsOnly,
-		);
+		}).pipe(Effect.provide(DrizzleReplyStore), declared);
 
 		return streamToEventIterator(stream);
 	});

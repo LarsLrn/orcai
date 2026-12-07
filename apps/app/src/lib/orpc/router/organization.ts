@@ -34,7 +34,6 @@ import {
 	or,
 } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import * as Struct from "effect/Struct";
 import { writeRelationships } from "@/lib/authz/relationship-write";
 import { listedCounts } from "@/lib/catalogue/catalogue-browse";
 import { listedHomeResources } from "@/lib/catalogue/listing";
@@ -48,7 +47,7 @@ import {
 	insertOrganization,
 } from "@/lib/organizations/organization-lifecycle";
 import { authed } from "@/lib/orpc/implementation/authed";
-import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { declared, failDeclared } from "@/lib/orpc/implementation/declared";
 import { requireInstanceAdminMiddleware } from "@/lib/orpc/middlewares/auth";
 import { requireOrganizationById } from "@/lib/orpc/middlewares/organization";
 import { literalSearch } from "@/lib/utils/literal-search";
@@ -65,7 +64,7 @@ const listOrganizations = authed.organization.list.effect(function* ({
 		})
 		.from(dbSchema.member)
 		.where(eq(dbSchema.member.userId, context.auth.user.id))
-		.pipe(Effect.orDie)).map((membership) => membership.organizationId);
+		.pipe(declared)).map((membership) => membership.organizationId);
 
 	if (visibleIds.length === 0) {
 		return {
@@ -102,7 +101,7 @@ const listOrganizations = authed.organization.list.effect(function* ({
 		db.select().from(dbSchema.organization).where(whereClause),
 		input,
 		orderBy,
-	).pipe(Effect.orDie);
+	).pipe(declared);
 });
 
 const listAllOrganizations = authed.organization.listAll
@@ -160,13 +159,13 @@ const listAllOrganizations = authed.organization.listAll
 				})),
 				rowCount,
 			})),
-			Effect.orDie,
+			declared,
 		);
 	});
 
 const findOrganization = authed.organization.find
 	.use(requireOrganizationById("read"))
-	.effect(function* ({ input, errors }) {
+	.effect(function* ({ input }) {
 		const db = yield* DB;
 		const [found] = yield* db
 			.select({
@@ -178,14 +177,12 @@ const findOrganization = authed.organization.find
 			})
 			.from(dbSchema.organization)
 			.where(eq(dbSchema.organization.id, input.id))
-			.pipe(Effect.orDie);
+			.pipe(declared);
 		if (!found) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "ORGANIZATION_NOT_FOUND",
-					message: "Organization not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "ORGANIZATION_NOT_FOUND",
+				message: "Organization not found",
+			});
 		}
 
 		return {
@@ -199,7 +196,6 @@ const findOrganization = authed.organization.find
  */
 const organizationProfile = authed.organization.profile.effect(function* ({
 	input,
-	errors,
 }) {
 	const db = yield* DB;
 	const profile = yield* db
@@ -226,15 +222,13 @@ const organizationProfile = authed.organization.profile.effect(function* ({
 				accessMode: "read only",
 			},
 		)
-		.pipe(Effect.orDie);
+		.pipe(declared);
 	if (!profile)
-		return yield* declaredErrors(errors).NotFoundError(
-			new AppErrors.NotFoundError({
-				reason: "ORGANIZATION_NOT_FOUND",
-				id: input.id,
-				message: "Organization not found",
-			}),
-		);
+		return yield* failDeclared(AppErrors.NotFoundError, {
+			reason: "ORGANIZATION_NOT_FOUND",
+			id: input.id,
+			message: "Organization not found",
+		});
 	return {
 		data: profile,
 	};
@@ -242,7 +236,7 @@ const organizationProfile = authed.organization.profile.effect(function* ({
 
 const createOrganization = authed.organization.create
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const { initialAdmin, ...values } = input;
 		const creator = context.auth.user;
 		const { result: organization } = yield* writeRelationships(
@@ -304,17 +298,7 @@ const createOrganization = authed.organization.create
 				}
 				return organization;
 			}),
-		).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-					"BadRequestError",
-					"ForbiddenError",
-					"ConflictError",
-				]),
-				Effect.die,
-			),
-		);
+		).pipe(declared);
 		return {
 			data: organization,
 		};
@@ -438,9 +422,8 @@ const webSearchColumns = (
 
 const updateOrganization = authed.organization.update
 	.use(requireOrganizationById("manage_organization"))
-	.effect(function* ({ input, errors }) {
+	.effect(function* ({ input }) {
 		const db = yield* DB;
-		const declared = declaredErrors(errors);
 		const { webSearch, ...fields } = input;
 
 		const webSearchUpdate = yield* Effect.gen(function* () {
@@ -466,15 +449,7 @@ const updateOrganization = authed.organization.update
 				});
 			}
 			return webSearch ? yield* webSearchColumns(input.id, webSearch) : {};
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declared, [
-					"NotFoundError",
-					"BadRequestError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return yield* db
 			.update(dbSchema.organization)
@@ -491,18 +466,13 @@ const updateOrganization = authed.organization.update
 				Effect.map(([query]) => ({
 					data: query,
 				})),
-				Effect.catchTags(
-					Struct.pick(declared, [
-						"ConflictError",
-					]),
-					Effect.die,
-				),
+				declared,
 			);
 	});
 
 const setOrganizationLogo = authed.organization.setLogo
 	.use(requireOrganizationById("manage_organization"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const logo = yield* setImage({
 			owner: {
 				kind: "organization",
@@ -510,15 +480,7 @@ const setOrganizationLogo = authed.organization.setLogo
 			},
 			uploaderId: context.auth.user.id,
 			file: input.file,
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-					"BadRequestError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			data: {
@@ -529,18 +491,11 @@ const setOrganizationLogo = authed.organization.setLogo
 
 const removeOrganizationLogo = authed.organization.removeLogo
 	.use(requireOrganizationById("manage_organization"))
-	.effect(function* ({ input, errors }) {
+	.effect(function* ({ input }) {
 		yield* removeImage({
 			kind: "organization",
 			organizationId: input.id,
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			success: true,
@@ -568,7 +523,7 @@ const countHomeResources = (organizationId: OrganizationId) =>
 
 const getOrganizationDeletionImpact = authed.organization.deletionImpact
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, errors }) {
+	.effect(function* ({ input }) {
 		const db = yield* DB;
 		const now = new Date();
 
@@ -581,15 +536,13 @@ const getOrganizationDeletionImpact = authed.organization.deletionImpact
 			.from(dbSchema.organization)
 			.where(eq(dbSchema.organization.id, input.id))
 			.limit(1)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		if (!organization) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "ORGANIZATION_NOT_FOUND",
-					message: "Organization not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "ORGANIZATION_NOT_FOUND",
+				message: "Organization not found",
+			});
 		}
 
 		const [
@@ -635,7 +588,7 @@ const getOrganizationDeletionImpact = authed.organization.deletionImpact
 			{
 				concurrency: "unbounded",
 			},
-		).pipe(Effect.orDie);
+		).pipe(declared);
 
 		return {
 			data: {
@@ -653,17 +606,10 @@ const getOrganizationDeletionImpact = authed.organization.deletionImpact
 
 const deleteOrganizations = authed.organization.delete
 	.use(requireInstanceAdminMiddleware)
-	.effect(function* ({ input, errors }) {
+	.effect(function* ({ input }) {
 		yield* deleteOrganizationsWithAuthorization(
 			input.refs.map((ref) => ref.id),
-		).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-				]),
-				Effect.die,
-			),
-		);
+		).pipe(declared);
 
 		return {
 			success: true,
