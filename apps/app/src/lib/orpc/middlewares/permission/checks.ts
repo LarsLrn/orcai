@@ -3,12 +3,10 @@ import type { EntityIdFor } from "@orcai/spice-db";
 import { permittedEntityIds } from "@orcai/spice-db";
 import { middlewareGen } from "@orpc/effect";
 import * as Effect from "effect/Effect";
-import * as Struct from "effect/Struct";
 import { permissionDenied } from "@/lib/authz/permission-denied";
-import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { readRevision } from "@/lib/authz/zed-token";
 import * as AppErrors from "@/lib/effect/utils/errors";
-import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
+import { declared, failDeclared } from "@/lib/orpc/implementation/declared";
 import { unique } from "@/lib/utils/array-utils";
 import { permissionBase, requirePermission } from "./core";
 import type {
@@ -23,20 +21,11 @@ const normalizeEntityIds = <Entity extends AuthzEntityType>(
 // Named on the generator: `adaptInput` copies that name, not a decorated one.
 export const checkPermissionMiddleware = permissionBase.middleware(
 	middlewareGen(function* checkPermission(opts, input: CheckPermissionInput) {
-		const declared = declaredErrors(opts.errors);
 		yield* requirePermission({
 			...input,
 			userId: opts.context.auth.user.id,
 			zedToken: readRevision(opts.context, input),
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declared, [
-					"ForbiddenError",
-					"UnavailableError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 		return yield* opts.next();
 	}),
 );
@@ -49,7 +38,6 @@ export const checkManyPermissionMiddleware = <Entity extends AuthzEntityType>(
 			opts,
 			input: CheckManyPermissionInputFor<Entity>,
 		) {
-			const declared = declaredErrors(opts.errors);
 			const zedToken = readRevision(opts.context, input);
 			const requestedIds = normalizeEntityIds(input.entityIds);
 
@@ -59,33 +47,23 @@ export const checkManyPermissionMiddleware = <Entity extends AuthzEntityType>(
 				permission: input.permission,
 				userId: opts.context.auth.user.id,
 				zedToken,
-			}).pipe(
-				withPermissionsUnavailable,
-				Effect.catchTags(
-					Struct.pick(declared, [
-						"UnavailableError",
-					]),
-					Effect.die,
-				),
-			);
+			}).pipe(declared);
 
 			if (requestedIds.some((id) => !permittedIds.has(id))) {
-				return yield* declared.ForbiddenError(
+				return yield* Effect.fail(
 					permissionDenied({
 						entityType,
 						permission: input.permission,
 						zedToken,
 					}),
-				);
+				).pipe(declared);
 			}
 
 			if (requestedIds.length === 0) {
-				return yield* declared.BadRequestError(
-					new AppErrors.BadRequestError({
-						reason: "ENTITY_IDS_REQUIRED",
-						message: "No valid entity IDs provided",
-					}),
-				);
+				return yield* failDeclared(AppErrors.BadRequestError, {
+					reason: "ENTITY_IDS_REQUIRED",
+					message: "No valid entity IDs provided",
+				});
 			}
 
 			return yield* opts.next({

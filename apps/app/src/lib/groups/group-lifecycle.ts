@@ -4,7 +4,7 @@ import type {
 	OrganizationId,
 	UserId,
 } from "@orcai/core";
-import { DB, dbSchema, uniqueViolationConstraint } from "@orcai/db";
+import { DB, dbSchema } from "@orcai/db";
 import {
 	ALL_MEMBERS_GROUP_SYSTEM_KEY,
 	type CreateGroupInput,
@@ -27,21 +27,10 @@ export const groupMemberCount =
 	else (select count(*) from ${dbSchema.groupMember} where ${dbSchema.groupMember.groupId} = ${dbSchema.group.id} and ${dbSchema.groupMember.removedAt} is null)
 end`.mapWith(Number);
 
-/** Another active group of the organisation already has the name. */
-const failOnTakenName = <A, E, R>(write: Effect.Effect<A, E, R>) =>
-	write.pipe(
-		Effect.catchIf(
-			(error) => uniqueViolationConstraint(error) === "group_org_name_unique",
-			(cause) =>
-				Effect.fail(
-					new AppErrors.ConflictError({
-						reason: "ALREADY_EXISTS",
-						message: "A group with this name already exists.",
-						cause,
-					}),
-				),
-		),
-	);
+const failOnTakenName = AppErrors.failOnUnique(
+	"group_org_name_unique",
+	"A group with this name already exists.",
+);
 
 /** Ends the active group memberships matching `where` and records their tuples. */
 const endGroupMemberships = (where: SQL | undefined, now: Date) =>

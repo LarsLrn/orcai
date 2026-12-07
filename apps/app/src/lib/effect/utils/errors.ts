@@ -1,3 +1,4 @@
+import { uniqueViolationConstraint } from "@orcai/db";
 import type {
 	AnyErrorParams,
 	ErrorReason,
@@ -6,6 +7,7 @@ import type {
 	NotFoundEntity,
 } from "@orcai/schema";
 import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
 
 // Resource and auth errors
 // `message` is for logs only; the client receives `reason` and `params`.
@@ -102,6 +104,24 @@ export const uploadRefused = ({
 		...rejection,
 		message: `Upload refused: ${rejection.reason}.`,
 	});
+
+/** A write that breaks the unique `constraint` fails as taken, with `message` for the log. */
+export const failOnUnique =
+	(constraint: string, message: string) =>
+	<A, E, R>(write: Effect.Effect<A, E, R>) =>
+		write.pipe(
+			Effect.catchIf(
+				(error) => uniqueViolationConstraint(error) === constraint,
+				(cause) =>
+					Effect.fail(
+						new ConflictError({
+							reason: "ALREADY_EXISTS",
+							message,
+							cause,
+						}),
+					),
+			),
+		);
 
 type UnavailableProps = {
 	readonly message: string;

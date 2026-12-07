@@ -8,8 +8,6 @@ import {
 } from "@orcai/db";
 import type { OrganizationMemberSortKey } from "@orcai/schema";
 import { and, desc, eq, ilike, or } from "drizzle-orm";
-import * as Effect from "effect/Effect";
-import * as Struct from "effect/Struct";
 import { effectiveAccess } from "@/lib/access/effective-access";
 import { canSeeEmailIn } from "@/lib/authz/email-visibility";
 import { readRevision } from "@/lib/authz/zed-token";
@@ -19,8 +17,7 @@ import {
 	removeMembers,
 } from "@/lib/organizations/organization-membership";
 import { authed } from "@/lib/orpc/implementation/authed";
-import { declaredErrors } from "@/lib/orpc/implementation/declared-errors";
-import { permissionRead } from "@/lib/orpc/implementation/permission-read";
+import { declared, failDeclared } from "@/lib/orpc/implementation/declared";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 import { eligibleReceivers, ownedContent } from "@/lib/ownership/ownership";
 import { literalSearch } from "@/lib/utils/literal-search";
@@ -89,12 +86,12 @@ const listOrganizationMembers = authed.organizationMember.list
 				.where(whereClause),
 			input,
 			orderBy,
-		).pipe(Effect.orDie);
+		).pipe(declared);
 	});
 
 const findOrganizationMember = authed.organizationMember.find
 	.use(requireOrganization(managesOthers))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -109,14 +106,12 @@ const findOrganizationMember = authed.organizationMember.find
 				),
 			)
 			.limit(1)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 		if (!user) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "MEMBER_NOT_FOUND",
-					message: "Member not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "MEMBER_NOT_FOUND",
+				message: "Member not found",
+			});
 		}
 
 		return {
@@ -126,17 +121,17 @@ const findOrganizationMember = authed.organizationMember.find
 
 const listMemberAccess = authed.organizationMember.listAccess
 	.use(requireOrganization(managesOthers))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		return yield* effectiveAccess({
 			...input,
 			organizationId: context.auth.session.activeOrganizationId,
 			zedToken: readRevision(context, input),
-		}).pipe(permissionRead(errors));
+		}).pipe(declared);
 	});
 
 const updateOrganizationMember = authed.organizationMember.update
 	.use(requireOrganization("manage_members"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const { member, handedOver } = yield* changeMemberRole({
 			organizationId: context.auth.session.activeOrganizationId,
 			userId: input.userId,
@@ -146,16 +141,7 @@ const updateOrganizationMember = authed.organizationMember.update
 				kind: "member",
 				userId: context.auth.user.id,
 			},
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"NotFoundError",
-					"BadRequestError",
-					"ForbiddenError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			data: member,
@@ -165,7 +151,7 @@ const updateOrganizationMember = authed.organizationMember.update
 
 const deleteOrganizationMembers = authed.organizationMember.delete
 	.use(requireOrganization("manage_members"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const handedOver = yield* removeMembers({
 			organizationId: context.auth.session.activeOrganizationId,
 			userIds: input.refs.map((ref) => ref.userId),
@@ -174,15 +160,7 @@ const deleteOrganizationMembers = authed.organizationMember.delete
 				kind: "member",
 				userId: context.auth.user.id,
 			},
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declaredErrors(errors), [
-					"BadRequestError",
-					"ForbiddenError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 
 		return {
 			success: true,
@@ -201,7 +179,7 @@ const listOwnedContent = authed.organizationMember.ownedContent
 				kind: "actor",
 				actorId: context.auth.user.id,
 			},
-		}).pipe(Effect.orDie);
+		}).pipe(declared);
 		return {
 			data,
 			rowCount: data.length,
@@ -210,7 +188,7 @@ const listOwnedContent = authed.organizationMember.ownedContent
 
 const listReceivers = authed.organizationMember.receivers
 	.use(requireOrganization("manage_members"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		const data = yield* eligibleReceivers({
 			organizationId,
@@ -222,8 +200,8 @@ const listReceivers = authed.organizationMember.receivers
 				],
 				userId: context.auth.user.id,
 				zedToken: readRevision(context, input),
-			}).pipe(permissionRead(errors)),
-		}).pipe(Effect.orDie);
+			}).pipe(declared),
+		}).pipe(declared);
 		return {
 			data,
 			rowCount: data.length,

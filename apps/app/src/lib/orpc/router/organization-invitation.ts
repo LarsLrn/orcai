@@ -1,11 +1,10 @@
-import { normalizeEmail, type OrganizationId } from "@orcai/core";
+import { normalizeEmail } from "@orcai/core";
 import {
 	buildOrderBy,
 	DB,
 	dbSchema,
 	pageOf,
 	type SortExpression,
-	uniqueViolationConstraint,
 } from "@orcai/db";
 import type {
 	ListOrganizationInvitationsInput,
@@ -14,9 +13,7 @@ import type {
 import { checkEntityPermission } from "@orcai/spice-db";
 import { and, desc, eq, getColumns, inArray, or, type SQL } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import * as Struct from "effect/Struct";
 import { invitationAddressedTo } from "@/lib/auth/invitation-signup";
-import { withPermissionsUnavailable } from "@/lib/authz/permissions-unavailable";
 import { readRevision } from "@/lib/authz/zed-token";
 import * as AppErrors from "@/lib/effect/utils/errors";
 import { inviteToOrganization } from "@/lib/organizations/organization-invitations";
@@ -26,12 +23,8 @@ import {
 	organizationRoleRequiresAdminControl,
 } from "@/lib/organizations/organization-membership";
 import { authed } from "@/lib/orpc/implementation/authed";
-import {
-	type DeclaredErrorConstructors,
-	declaredErrors,
-} from "@/lib/orpc/implementation/declared-errors";
+import { declared, failDeclared } from "@/lib/orpc/implementation/declared";
 import { os } from "@/lib/orpc/implementation/os";
-import { permissionRead } from "@/lib/orpc/implementation/permission-read";
 import { requireOrganization } from "@/lib/orpc/middlewares/organization";
 
 const invitationOrderBy = (sort: ListOrganizationInvitationsInput["sort"]) =>
@@ -53,23 +46,6 @@ const invitationOrderBy = (sort: ListOrganizationInvitationsInput["sort"]) =>
 			expression: dbSchema.invitation.id,
 		},
 	});
-
-/** Inviting, reopening or revoking an admin takes control over the organisation's admins. */
-const requireAdminControl = (
-	organizationId: OrganizationId,
-	actor: Parameters<typeof assertCanManageOrganizationAdmins>[1],
-	errors: DeclaredErrorConstructors,
-) =>
-	assertCanManageOrganizationAdmins(organizationId, actor).pipe(
-		withPermissionsUnavailable,
-		Effect.catchTags(
-			Struct.pick(declaredErrors(errors), [
-				"ForbiddenError",
-				"UnavailableError",
-			]),
-			Effect.die,
-		),
-	);
 
 /** One page of the invitations in `scope`, with the organisation's name and slug. */
 const listInvitations = (
@@ -116,7 +92,7 @@ const listOrganizationInvitations = authed.organizationInvitation.list
 				context.auth.session.activeOrganizationId,
 			),
 			input,
-		).pipe(Effect.orDie);
+		).pipe(declared);
 	});
 
 const listMyOrganizationInvitations =
@@ -124,13 +100,12 @@ const listMyOrganizationInvitations =
 		return yield* listInvitations(
 			invitationAddressedTo(context.auth.user.email),
 			input,
-		).pipe(Effect.orDie);
+		).pipe(declared);
 	});
 
 /** Its recipient and inviter see an invitation, and so does whoever may invite to the active organisation. */
 const findOrganizationInvitation = authed.organizationInvitation.find.effect(
-	function* ({ input, context, errors }) {
-		const declared = declaredErrors(errors);
+	function* ({ input, context }) {
 		const db = yield* DB;
 		const { activeOrganizationId } = context.auth.session;
 		const findIn = (scope: SQL | undefined) =>
@@ -147,7 +122,7 @@ const findOrganizationInvitation = authed.organizationInvitation.find.effect(
 				invitationAddressedTo(context.auth.user.email),
 				eq(dbSchema.invitation.inviterId, context.auth.user.id),
 			),
-		).pipe(Effect.orDie);
+		).pipe(declared);
 		const inActiveOrganization = Effect.gen(function* () {
 			if (!activeOrganizationId) return undefined;
 			const invites = yield* checkEntityPermission({
@@ -156,21 +131,19 @@ const findOrganizationInvitation = authed.organizationInvitation.find.effect(
 				permission: "invite_members",
 				userId: context.auth.user.id,
 				zedToken: readRevision(context),
-			}).pipe(permissionRead(errors));
+			}).pipe(declared);
 			if (!invites) return undefined;
 			const [invitation] = yield* findIn(
 				eq(dbSchema.invitation.organizationId, activeOrganizationId),
-			).pipe(Effect.orDie);
+			).pipe(declared);
 			return invitation;
 		});
 		const invitation = own ?? (yield* inActiveOrganization);
 		if (!invitation) {
-			return yield* declared.NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "INVITATION_NOT_FOUND",
-					message: "Invitation not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "INVITATION_NOT_FOUND",
+				message: "Invitation not found",
+			});
 		}
 
 		return {
@@ -196,7 +169,7 @@ const validateOrganizationInvitation =
 			)
 			.where(eq(dbSchema.invitation.id, input.id))
 			.limit(1)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		const invalid = (
 			reason: "not_found" | "consumed" | "expired",
@@ -243,18 +216,13 @@ const validateOrganizationInvitation =
 
 const createOrganizationInvitations = authed.organizationInvitation.create
 	.use(requireOrganization("invite_members"))
-	.effect(function* ({ input, context, errors }) {
-		const declared = declaredErrors(errors);
+	.effect(function* ({ input, context }) {
 		const organizationId = context.auth.session.activeOrganizationId;
 		if (organizationRoleRequiresAdminControl(input.role)) {
-			yield* requireAdminControl(
-				organizationId,
-				{
-					userId: context.auth.user.id,
-					zedToken: readRevision(context),
-				},
-				errors,
-			);
+			yield* assertCanManageOrganizationAdmins(organizationId, {
+				userId: context.auth.user.id,
+				zedToken: readRevision(context),
+			}).pipe(declared);
 		}
 
 		const { invitations, skipped } = yield* inviteToOrganization({
@@ -267,14 +235,7 @@ const createOrganizationInvitations = authed.organizationInvitation.create
 				id: context.auth.user.id,
 				name: context.auth.user.name || context.auth.user.email,
 			},
-		}).pipe(
-			Effect.catchTags(
-				Struct.pick(declared, [
-					"NotFoundError",
-				]),
-				Effect.die,
-			),
-		);
+		}).pipe(declared);
 		return {
 			data: invitations,
 			skipped,
@@ -283,9 +244,8 @@ const createOrganizationInvitations = authed.organizationInvitation.create
 
 const updateOrganizationInvitation = authed.organizationInvitation.update
 	.use(requireOrganization("invite_members"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
-		const declared = declaredErrors(errors);
 		const organizationId = context.auth.session.activeOrganizationId;
 		const inOrganization = and(
 			eq(dbSchema.invitation.id, input.id),
@@ -304,18 +264,14 @@ const updateOrganizationInvitation = authed.organizationInvitation.update
 			.from(dbSchema.invitation)
 			.where(inOrganization)
 			.limit(1)
-			.pipe(Effect.orDie);
-		if (!existing) return yield* declared.NotFoundError(notFound);
+			.pipe(declared);
+		if (!existing) return yield* Effect.fail(notFound).pipe(declared);
 
 		if (organizationRoleRequiresAdminControl(existing.role)) {
-			yield* requireAdminControl(
-				organizationId,
-				{
-					userId: context.auth.user.id,
-					zedToken: readRevision(context),
-				},
-				errors,
-			);
+			yield* assertCanManageOrganizationAdmins(organizationId, {
+				userId: context.auth.user.id,
+				zedToken: readRevision(context),
+			}).pipe(declared);
 		}
 
 		const [invitation] = yield* db
@@ -330,27 +286,13 @@ const updateOrganizationInvitation = authed.organizationInvitation.update
 				...getColumns(dbSchema.invitation),
 			})
 			.pipe(
-				Effect.catchIf(
-					(error) =>
-						uniqueViolationConstraint(error) ===
-						"invitation_org_pending_email_unique",
-					(cause) =>
-						Effect.fail(
-							new AppErrors.ConflictError({
-								reason: "ALREADY_EXISTS",
-								message: "This address already has a pending invitation.",
-								cause,
-							}),
-						),
+				AppErrors.failOnUnique(
+					"invitation_org_pending_email_unique",
+					"This address already has a pending invitation.",
 				),
-				Effect.catchTags(
-					Struct.pick(declared, [
-						"ConflictError",
-					]),
-					Effect.die,
-				),
+				declared,
 			);
-		if (!invitation) return yield* declared.NotFoundError(notFound);
+		if (!invitation) return yield* Effect.fail(notFound).pipe(declared);
 
 		return {
 			data: invitation,
@@ -359,7 +301,7 @@ const updateOrganizationInvitation = authed.organizationInvitation.update
 
 const deleteOrganizationInvitations = authed.organizationInvitation.delete
 	.use(requireOrganization("invite_members"))
-	.effect(function* ({ input, context, errors }) {
+	.effect(function* ({ input, context }) {
 		const db = yield* DB;
 		const organizationId = context.auth.session.activeOrganizationId;
 
@@ -376,15 +318,13 @@ const deleteOrganizationInvitations = authed.organizationInvitation.delete
 					inArray(dbSchema.invitation.id, ids),
 				),
 			)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		if (existingInvitations.length !== ids.length) {
-			return yield* declaredErrors(errors).NotFoundError(
-				new AppErrors.NotFoundError({
-					reason: "INVITATION_NOT_FOUND",
-					message: "One or more organization invitations were not found",
-				}),
-			);
+			return yield* failDeclared(AppErrors.NotFoundError, {
+				reason: "INVITATION_NOT_FOUND",
+				message: "One or more organization invitations were not found",
+			});
 		}
 
 		if (
@@ -392,14 +332,10 @@ const deleteOrganizationInvitations = authed.organizationInvitation.delete
 				organizationRoleRequiresAdminControl(invitation.role),
 			)
 		) {
-			yield* requireAdminControl(
-				organizationId,
-				{
-					userId: context.auth.user.id,
-					zedToken: readRevision(context),
-				},
-				errors,
-			);
+			yield* assertCanManageOrganizationAdmins(organizationId, {
+				userId: context.auth.user.id,
+				zedToken: readRevision(context),
+			}).pipe(declared);
 		}
 
 		yield* db
@@ -410,7 +346,7 @@ const deleteOrganizationInvitations = authed.organizationInvitation.delete
 					inArray(dbSchema.invitation.id, ids),
 				),
 			)
-			.pipe(Effect.orDie);
+			.pipe(declared);
 
 		return {
 			success: true,
@@ -419,29 +355,15 @@ const deleteOrganizationInvitations = authed.organizationInvitation.delete
 	});
 
 const respondToOrganizationInvitation =
-	authed.organizationInvitation.respond.effect(function* ({
-		input,
-		context,
-		errors,
-	}) {
+	authed.organizationInvitation.respond.effect(function* ({ input, context }) {
 		const db = yield* DB;
-		const declared = declaredErrors(errors);
 
 		const acceptInvitation = Effect.gen(function* () {
 			const { organizationId } = yield* acceptInvitedMembership({
 				invitationId: input.id,
 				userId: context.auth.user.id,
 				email: context.auth.user.email,
-			}).pipe(
-				Effect.catchTags(
-					Struct.pick(declared, [
-						"NotFoundError",
-						"BadRequestError",
-						"ForbiddenError",
-					]),
-					Effect.die,
-				),
-			);
+			}).pipe(declared);
 
 			if (!context.auth.session.activeOrganizationId) {
 				yield* db
@@ -450,7 +372,7 @@ const respondToOrganizationInvitation =
 						activeOrganizationId: organizationId,
 					})
 					.where(eq(dbSchema.session.id, context.auth.session.id))
-					.pipe(Effect.orDie);
+					.pipe(declared);
 			}
 
 			return {
@@ -468,48 +390,40 @@ const respondToOrganizationInvitation =
 						},
 					},
 				})
-				.pipe(Effect.orDie);
+				.pipe(declared);
 			if (!invitation) {
-				return yield* declared.NotFoundError(
-					new AppErrors.NotFoundError({
-						reason: "INVITATION_NOT_FOUND",
-						message: "Organization invitation not found",
-					}),
-				);
+				return yield* failDeclared(AppErrors.NotFoundError, {
+					reason: "INVITATION_NOT_FOUND",
+					message: "Organization invitation not found",
+				});
 			}
 
 			if (
 				normalizeEmail(invitation.email) !==
 				normalizeEmail(context.auth.user.email)
 			) {
-				return yield* declared.ForbiddenError(
-					new AppErrors.ForbiddenError({
-						reason: "INVITATION_RESPONSE_FORBIDDEN",
-						message: "You are not allowed to respond to this invitation",
-						data: {
-							permission: "respond",
-							entityType: "organizationInvitation",
-						},
-					}),
-				);
+				return yield* failDeclared(AppErrors.ForbiddenError, {
+					reason: "INVITATION_RESPONSE_FORBIDDEN",
+					message: "You are not allowed to respond to this invitation",
+					data: {
+						permission: "respond",
+						entityType: "organizationInvitation",
+					},
+				});
 			}
 
 			if (invitation.expiresAt < new Date()) {
-				return yield* declared.BadRequestError(
-					new AppErrors.BadRequestError({
-						reason: "INVITATION_EXPIRED",
-						message: "Invitation has expired",
-					}),
-				);
+				return yield* failDeclared(AppErrors.BadRequestError, {
+					reason: "INVITATION_EXPIRED",
+					message: "Invitation has expired",
+				});
 			}
 
 			if (invitation.status === "accepted") {
-				return yield* declared.BadRequestError(
-					new AppErrors.BadRequestError({
-						reason: "INVITATION_ALREADY_ACCEPTED",
-						message: "Accepted invitations cannot be rejected",
-					}),
-				);
+				return yield* failDeclared(AppErrors.BadRequestError, {
+					reason: "INVITATION_ALREADY_ACCEPTED",
+					message: "Accepted invitations cannot be rejected",
+				});
 			}
 
 			const rejected = yield* db
@@ -527,14 +441,12 @@ const respondToOrganizationInvitation =
 				.returning({
 					id: dbSchema.invitation.id,
 				})
-				.pipe(Effect.orDie);
+				.pipe(declared);
 			if (rejected.length === 0)
-				return yield* declared.BadRequestError(
-					new AppErrors.BadRequestError({
-						reason: "INVITATION_CHANGED",
-						message: "Invitation changed while responding",
-					}),
-				);
+				return yield* failDeclared(AppErrors.BadRequestError, {
+					reason: "INVITATION_CHANGED",
+					message: "Invitation changed while responding",
+				});
 
 			return {
 				success: true,
@@ -548,12 +460,10 @@ const respondToOrganizationInvitation =
 			case "reject":
 				return yield* rejectInvitation;
 			default:
-				return yield* declared.BadRequestError(
-					new AppErrors.BadRequestError({
-						reason: "INVITATION_RESPONSE_INVALID",
-						message: "Invalid response to organization invitation",
-					}),
-				);
+				return yield* failDeclared(AppErrors.BadRequestError, {
+					reason: "INVITATION_RESPONSE_INVALID",
+					message: "Invalid response to organization invitation",
+				});
 		}
 	});
 
